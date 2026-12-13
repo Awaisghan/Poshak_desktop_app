@@ -116,6 +116,7 @@ function createWindow(logger) {
     minWidth: 1100,
     minHeight: 700,
     title: 'POSHAK — Shop Management',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
     backgroundColor: '#f8fafc',
     show: false,
     webPreferences: {
