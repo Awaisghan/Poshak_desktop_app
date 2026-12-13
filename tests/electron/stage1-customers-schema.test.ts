@@ -45,6 +45,18 @@ describe('Phase 4A Stage 1 — Customer Accounts & Udhaar schema, migration, bac
       recursive: true,
       force: true,
     });
+    fs.rmSync(path.join(pre4aMigrationsDir, '20261209235500_add_supplier_accounts_and_payables'), {
+      recursive: true,
+      force: true,
+    });
+    fs.rmSync(path.join(pre4aMigrationsDir, '20261210004000_add_cash_management'), {
+      recursive: true,
+      force: true,
+    });
+    fs.rmSync(path.join(pre4aMigrationsDir, '20261210010000_add_shop_expenses'), {
+      recursive: true,
+      force: true,
+    });
 
     // 1. Initialize at Phase 3C and create an existing Sale
     let conn = await initDatabase({

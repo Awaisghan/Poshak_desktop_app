@@ -5,7 +5,7 @@ import { Card } from '../../components/ui/Card';
 import { CurrencyInput } from '../../components/ui/CurrencyInput';
 import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { formatPaisaToDisplay, tryParsePkrToPaisa, validatePkrInput } from '../../utils/currencyInput';
-import type { InventoryItem, SaleRecord } from '../../types/ipc';
+import type { CustomerDetail, CustomerItem, InventoryItem, SaleRecord } from '../../types/ipc';
 
 interface CartItem {
   variantId: string;
@@ -16,9 +16,16 @@ interface CartItem {
   colorName: string;
   unitPricePaisa: bigint;
   unitPriceDisplay: string;
+  soldPricePkr: string;
   availableQty: number;
   quantity: number;
   discountPkr: string;
+}
+
+function paisaToEditablePkr(paisa: bigint): string {
+  const whole = paisa / 100n;
+  const frac = paisa % 100n;
+  return frac === 0n ? whole.toString() : `${whole.toString()}.${frac.toString().padStart(2, '0')}`;
 }
 
 function makeClientRequestId(): string {
@@ -38,10 +45,20 @@ export function PosCheckoutTab() {
   const [clientRequestId, setClientRequestId] = useState(() => makeClientRequestId());
 
   const [checkingOut, setCheckingOut] = useState(false);
+  const [allowPriceOverride, setAllowPriceOverride] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastSale, setLastSale] = useState<SaleRecord | null>(null);
   const [printMessage, setPrintMessage] = useState<string | null>(null);
   const [printingReceipt, setPrintingReceipt] = useState(false);
+
+  // Customer / Udhaar checkout state
+  const [customers, setCustomers] = useState<CustomerItem[]>([]);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
+  const [selectedCustomerDetail, setSelectedCustomerDetail] = useState<CustomerDetail | null>(null);
+  const [isCreditSale, setIsCreditSale] = useState(false);
+  const [advanceAppliedPkr, setAdvanceAppliedPkr] = useState('');
+  const [overrideCreditLimit, setOverrideCreditLimit] = useState(false);
+  const [creditLimitOverrideReason, setCreditLimitOverrideReason] = useState('');
 
   const loadCatalog = useCallback(async (searchTerm = '') => {
     if (!window.poshak) return;
@@ -71,10 +88,51 @@ export function PosCheckoutTab() {
           setCatalogItems(res.data.items);
         }
       });
+    window.poshak?.customers
+      ?.list({ limit: 100, includeInactive: false })
+      .then((res) => {
+        if (!cancelled && res.ok) {
+          setCustomers(res.data.items);
+        }
+      });
+    window.poshak?.settings?.list().then((res) => {
+      if (!cancelled && res.ok) {
+        const setting = res.data.find((s) => s.key === 'pos.allowPriceOverride');
+        if (setting) {
+          setAllowPriceOverride(setting.value !== 'false');
+        }
+      }
+    });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedCustomerId || !window.poshak?.customers) {
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setSelectedCustomerDetail(null);
+          setIsCreditSale(false);
+          setAdvanceAppliedPkr('');
+          setOverrideCreditLimit(false);
+          setCreditLimitOverrideReason('');
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    window.poshak.customers.get({ id: selectedCustomerId }).then((res) => {
+      if (!cancelled && res.ok) {
+        setSelectedCustomerDetail(res.data);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCustomerId]);
 
   const addVariantToCart = useCallback(
     (entry: {
@@ -114,6 +172,7 @@ export function PosCheckoutTab() {
           ...prev,
           {
             ...entry,
+            soldPricePkr: paisaToEditablePkr(entry.unitPricePaisa),
             quantity: 1,
             discountPkr: '',
           },
@@ -174,17 +233,37 @@ export function PosCheckoutTab() {
     let subtotal = 0n;
     let itemDiscounts = 0n;
     for (const c of cart) {
-      const gross = BigInt(c.quantity) * c.unitPricePaisa;
+      const effectivePrice = allowPriceOverride
+        ? (tryParsePkrToPaisa(c.soldPricePkr) ?? c.unitPricePaisa)
+        : c.unitPricePaisa;
+      const gross = BigInt(c.quantity) * effectivePrice;
       const disc = tryParsePkrToPaisa(c.discountPkr) ?? 0n;
       subtotal += gross > disc ? gross - disc : 0n;
       itemDiscounts += disc;
     }
     const invDisc = tryParsePkrToPaisa(invoiceDiscountPkr) ?? 0n;
     const grandTotal = subtotal > invDisc ? subtotal - invDisc : 0n;
+    const advApplied = selectedCustomerId ? (tryParsePkrToPaisa(advanceAppliedPkr) ?? 0n) : 0n;
+    const payableAfterAdvance = grandTotal > advApplied ? grandTotal - advApplied : 0n;
     const received = tryParsePkrToPaisa(amountReceivedPkr);
-    const change = received !== null ? received - grandTotal : null;
-    return { subtotal, itemDiscounts, invDisc, grandTotal, received, change };
-  }, [cart, invoiceDiscountPkr, amountReceivedPkr]);
+    const change =
+      received !== null && received >= payableAfterAdvance ? received - payableAfterAdvance : null;
+    const creditDue =
+      isCreditSale && received !== null && received < payableAfterAdvance
+        ? payableAfterAdvance - received
+        : 0n;
+    return {
+      subtotal,
+      itemDiscounts,
+      invDisc,
+      grandTotal,
+      advApplied,
+      payableAfterAdvance,
+      received,
+      change,
+      creditDue,
+    };
+  }, [cart, allowPriceOverride, invoiceDiscountPkr, amountReceivedPkr, selectedCustomerId, advanceAppliedPkr, isCreditSale]);
 
   const printReceiptForSale = async (saleId: string, isReprint = false) => {
     if (!window.poshak) return;
@@ -217,6 +296,13 @@ export function PosCheckoutTab() {
     }
 
     for (const c of cart) {
+      if (allowPriceOverride) {
+        const pCheck = validatePkrInput(c.soldPricePkr, { required: true });
+        if (!pCheck.valid || (tryParsePkrToPaisa(c.soldPricePkr) ?? 0n) <= 0n) {
+          setError(`Item "${c.sku}" selling price must be greater than Rs. 0.`);
+          return;
+        }
+      }
       const dCheck = validatePkrInput(c.discountPkr, { required: false });
       if (!dCheck.valid) {
         setError(`Item "${c.sku}" discount: ${dCheck.error}`);
@@ -230,16 +316,24 @@ export function PosCheckoutTab() {
       return;
     }
 
-    const cashCheck = validatePkrInput(amountReceivedPkr, { required: true });
+    const cashInputRaw = isCreditSale && amountReceivedPkr.trim() === '' ? '0' : amountReceivedPkr;
+    const cashCheck = validatePkrInput(cashInputRaw, { required: true });
     if (!cashCheck.valid) {
       setError(`Cash received: ${cashCheck.error}`);
       return;
     }
 
-    if (totals.received === null || totals.received < totals.grandTotal) {
+    const receivedForCheck = tryParsePkrToPaisa(cashInputRaw) ?? 0n;
+    if (!isCreditSale && receivedForCheck < totals.payableAfterAdvance) {
       setError(
-        `Cash received must be at least ${formatPaisaToDisplay(totals.grandTotal)}.`,
+        `Cash received must be at least ${formatPaisaToDisplay(totals.payableAfterAdvance)}.`,
       );
+      return;
+    }
+
+    const advCheck = validatePkrInput(advanceAppliedPkr, { required: false });
+    if (!advCheck.valid) {
+      setError(`Advance applied: ${advCheck.error}`);
       return;
     }
 
@@ -247,14 +341,27 @@ export function PosCheckoutTab() {
     try {
       const res = await window.poshak.sales.create({
         clientRequestId,
+        customerId: selectedCustomerId || null,
+        isCreditSale: Boolean(selectedCustomerId && isCreditSale),
+        advanceAppliedPkr: selectedCustomerId ? (advCheck.normalizedForIpc ?? undefined) : undefined,
+        overrideCreditLimit: overrideCreditLimit || undefined,
+        creditLimitOverrideReason: overrideCreditLimit ? creditLimitOverrideReason.trim() : undefined,
         invoiceDiscountPkr: invDiscCheck.normalizedForIpc ?? undefined,
         amountReceivedPkr: cashCheck.normalizedForIpc!,
         notes: notes.trim() || null,
-        items: cart.map((c) => ({
-          variantId: c.variantId,
-          quantity: c.quantity,
-          discountPkr: validatePkrInput(c.discountPkr, { required: false }).normalizedForIpc ?? undefined,
-        })),
+        items: cart.map((c) => {
+          const parsedSold = allowPriceOverride ? tryParsePkrToPaisa(c.soldPricePkr) : null;
+          const isOverridden =
+            allowPriceOverride && parsedSold !== null && parsedSold !== c.unitPricePaisa;
+          return {
+            variantId: c.variantId,
+            quantity: c.quantity,
+            discountPkr: validatePkrInput(c.discountPkr, { required: false }).normalizedForIpc ?? undefined,
+            unitPriceOverridePkr: isOverridden
+              ? (validatePkrInput(c.soldPricePkr, { required: true }).normalizedForIpc ?? undefined)
+              : undefined,
+          };
+        }),
       });
 
       if (!res.ok) {
@@ -267,8 +374,16 @@ export function PosCheckoutTab() {
       setCart([]);
       setInvoiceDiscountPkr('');
       setAmountReceivedPkr('');
+      setAdvanceAppliedPkr('');
+      setIsCreditSale(false);
+      setOverrideCreditLimit(false);
+      setCreditLimitOverrideReason('');
       setNotes('');
       setClientRequestId(makeClientRequestId());
+      if (selectedCustomerId && window.poshak?.customers) {
+        const custRefresh = await window.poshak.customers.get({ id: selectedCustomerId });
+        if (custRefresh.ok) setSelectedCustomerDetail(custRefresh.data);
+      }
       await loadCatalog(search);
 
       if (andPrint) {
@@ -435,8 +550,12 @@ export function PosCheckoutTab() {
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 260, overflowY: 'auto' }}>
               {cart.map((c) => {
+                const effectivePrice = allowPriceOverride
+                  ? (tryParsePkrToPaisa(c.soldPricePkr) ?? c.unitPricePaisa)
+                  : c.unitPricePaisa;
+                const priceChanged = allowPriceOverride && effectivePrice !== c.unitPricePaisa;
                 const discPaisa = tryParsePkrToPaisa(c.discountPkr) ?? 0n;
-                const lineNet = BigInt(c.quantity) * c.unitPricePaisa - discPaisa;
+                const lineNet = BigInt(c.quantity) * effectivePrice - discPaisa;
                 return (
                   <div
                     key={c.variantId}
@@ -456,13 +575,16 @@ export function PosCheckoutTab() {
                           ({c.sizeName}/{c.colorName})
                         </span>
                         <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                          {c.sku} · {c.unitPriceDisplay} each · Max {c.availableQty}
+                          {c.sku} · Tag {c.unitPriceDisplay} · Max {c.availableQty}
+                          {priceChanged && (
+                            <span style={{ color: '#b45309', fontWeight: 600 }}> · Custom Price</span>
+                          )}
                         </div>
                       </div>
                       <strong>{formatPaisaToDisplay(lineNet)}</strong>
                     </div>
 
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                         <button
                           type="button"
@@ -504,7 +626,25 @@ export function PosCheckoutTab() {
                         </button>
                       </div>
 
-                      <div style={{ width: 130 }}>
+                      {allowPriceOverride && (
+                        <div style={{ width: 128 }}>
+                          <CurrencyInput
+                            label="Sold Price"
+                            value={c.soldPricePkr}
+                            required
+                            onChange={(val) => {
+                              setClientRequestId(makeClientRequestId());
+                              setCart((prev) =>
+                                prev.map((item) =>
+                                  item.variantId === c.variantId ? { ...item, soldPricePkr: val } : item,
+                                ),
+                              );
+                            }}
+                          />
+                        </div>
+                      )}
+
+                      <div style={{ width: 118 }}>
                         <CurrencyInput
                           label="Item Disc"
                           value={c.discountPkr}
@@ -538,6 +678,92 @@ export function PosCheckoutTab() {
             </div>
           )}
 
+          <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 12, fontWeight: 600 }}>Customer Account (Optional)</div>
+            <select
+              className="input"
+              value={selectedCustomerId}
+              onChange={(e) => {
+                setClientRequestId(makeClientRequestId());
+                setSelectedCustomerId(e.target.value);
+              }}
+            >
+              <option value="">Walk-in Customer (Cash Sale)</option>
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.customerCode} · {c.name} {c.phone ? `(${c.phone})` : ''}
+                </option>
+              ))}
+            </select>
+
+            {selectedCustomerDetail && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+                <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', color: 'var(--text-secondary)' }}>
+                  <span>Outstanding: <strong>{selectedCustomerDetail.totalInvoiceDueDisplay}</strong></span>
+                  <span>Advance: <strong>{selectedCustomerDetail.paymentAdvanceAvailableDisplay}</strong></span>
+                  {selectedCustomerDetail.creditLimitDisplay && (
+                    <span>Limit: <strong>{selectedCustomerDetail.creditLimitDisplay}</strong></span>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <input
+                      type="checkbox"
+                      checked={isCreditSale}
+                      onChange={(e) => {
+                        setClientRequestId(makeClientRequestId());
+                        setIsCreditSale(e.target.checked);
+                      }}
+                    />
+                    Allow Credit / Udhaar Sale
+                  </label>
+
+                  {BigInt(selectedCustomerDetail.paymentAdvanceAvailablePaisa) > 0n && (
+                    <div style={{ width: 170 }}>
+                      <CurrencyInput
+                        label="Apply Advance (PKR)"
+                        value={advanceAppliedPkr}
+                        required={false}
+                        onChange={(val) => {
+                          setClientRequestId(makeClientRequestId());
+                          setAdvanceAppliedPkr(val);
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {selectedCustomerDetail.creditLimitPaisa !== null &&
+                  totals.creditDue > 0n &&
+                  BigInt(selectedCustomerDetail.totalInvoiceDuePaisa) + totals.creditDue >
+                    BigInt(selectedCustomerDetail.creditLimitPaisa) && (
+                    <div className="alert alert-error" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <span>
+                        Credit limit ({selectedCustomerDetail.creditLimitDisplay}) will be exceeded.
+                      </span>
+                      <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={overrideCreditLimit}
+                          onChange={(e) => setOverrideCreditLimit(e.target.checked)}
+                        />
+                        Owner Override Credit Limit
+                      </label>
+                      {overrideCreditLimit && (
+                        <input
+                          className="input"
+                          placeholder="Mandatory owner override reason..."
+                          value={creditLimitOverrideReason}
+                          onChange={(e) => setCreditLimitOverrideReason(e.target.value)}
+                        />
+                      )}
+                    </div>
+                  )}
+              </div>
+            )}
+          </div>
+
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <CurrencyInput
               label="Invoice Discount (PKR)"
@@ -549,15 +775,55 @@ export function PosCheckoutTab() {
               }}
             />
             <CurrencyInput
-              label="Cash Received (PKR) *"
+              label={isCreditSale ? 'Cash Paid Now (PKR)' : 'Cash Received (PKR) *'}
               value={amountReceivedPkr}
-              required={true}
+              required={!isCreditSale}
               onChange={(val) => {
                 setClientRequestId(makeClientRequestId());
                 setAmountReceivedPkr(val);
               }}
             />
           </div>
+
+          {/* Fast Counter Quick-Cash Buttons (UI-only shortcut to fill Cash Received) */}
+          {cart.length > 0 && (
+            <div className="pos-quick-cash-row">
+              <span className="pos-quick-cash-label">Quick Cash:</span>
+              <button
+                type="button"
+                className="pos-quick-cash-chip pos-quick-cash-exact"
+                onClick={() => {
+                  const netCashDue =
+                    totals.grandTotal > totals.advApplied
+                      ? totals.grandTotal - totals.advApplied
+                      : 0n;
+                  const whole = netCashDue / 100n;
+                  const frac = netCashDue % 100n;
+                  const exactStr =
+                    frac === 0n
+                      ? whole.toString()
+                      : `${whole.toString()}.${frac.toString().padStart(2, '0')}`;
+                  setClientRequestId(makeClientRequestId());
+                  setAmountReceivedPkr(exactStr);
+                }}
+              >
+                Exact
+              </button>
+              {['1000', '2000', '5000', '10000'].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className="pos-quick-cash-chip"
+                  onClick={() => {
+                    setClientRequestId(makeClientRequestId());
+                    setAmountReceivedPkr(preset);
+                  }}
+                >
+                  Rs. {Number(preset).toLocaleString()}
+                </button>
+              ))}
+            </div>
+          )}
 
           <input
             className="input"
@@ -569,62 +835,61 @@ export function PosCheckoutTab() {
             }}
           />
 
-          <div
-            style={{
-              border: '1px solid var(--border)',
-              borderRadius: 8,
-              padding: 12,
-              background: 'var(--bg-subtle)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 4,
-              fontSize: 13,
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+          {/* Bold Counter Totals Display */}
+          <div className="pos-totals-box">
+            <div className="pos-totals-row">
               <span>Subtotal (after item discounts)</span>
-              <strong>{formatPaisaToDisplay(totals.subtotal)}</strong>
+              <strong className="tabular-nums">{formatPaisaToDisplay(totals.subtotal)}</strong>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <div className="pos-totals-row">
               <span>Invoice Discount</span>
-              <span>-{formatPaisaToDisplay(totals.invDisc)}</span>
+              <span className="tabular-nums">−{formatPaisaToDisplay(totals.invDisc)}</span>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 16, fontWeight: 700, marginTop: 4 }}>
-              <span>Payable Total</span>
-              <span>{formatPaisaToDisplay(totals.grandTotal)}</span>
+            {totals.advApplied > 0n && (
+              <div className="pos-totals-row">
+                <span>Advance Applied</span>
+                <span className="tabular-nums">−{formatPaisaToDisplay(totals.advApplied)}</span>
+              </div>
+            )}
+
+            <div className="pos-payable-banner">
+              <span className="pos-payable-label">Payable Total</span>
+              <span className="pos-payable-amount tabular-nums">
+                {formatPaisaToDisplay(totals.grandTotal)}
+              </span>
             </div>
+
+            {totals.creditDue > 0n && (
+              <div className="pos-due-banner">
+                <span>Credit / Udhaar Due</span>
+                <strong className="tabular-nums">{formatPaisaToDisplay(totals.creditDue)}</strong>
+              </div>
+            )}
             {totals.change !== null && (
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  color: totals.change >= 0n ? '#15803d' : '#dc2626',
-                  fontWeight: 600,
-                }}
-              >
-                <span>{totals.change >= 0n ? 'Change to Return' : 'Shortfall'}</span>
-                <span>{formatPaisaToDisplay(totals.change >= 0n ? totals.change : -totals.change)}</span>
+              <div className="pos-change-banner">
+                <span>Change to Return</span>
+                <strong className="tabular-nums">{formatPaisaToDisplay(totals.change)}</strong>
               </div>
             )}
           </div>
 
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <div className="pos-checkout-actions">
             <button
               type="button"
-              className="btn"
+              className="btn pos-checkout-secondary"
               disabled={checkingOut || cart.length === 0}
               onClick={() => void handleCheckout(false)}
             >
-              <ShoppingBag size={15} />
+              <ShoppingBag size={16} />
               {checkingOut ? 'Processing...' : 'Confirm Sale'}
             </button>
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-primary pos-checkout-primary"
               disabled={checkingOut || cart.length === 0}
               onClick={() => void handleCheckout(true)}
             >
-              <Printer size={15} />
+              <Printer size={17} />
               {checkingOut ? 'Processing...' : 'Confirm & Print Receipt'}
             </button>
           </div>

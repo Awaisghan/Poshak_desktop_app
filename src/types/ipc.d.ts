@@ -361,8 +361,19 @@ export interface OpeningStockCommitResult {
   unknownCostUnits: number;
 }
 
+export type SupplierPaymentMethod = 'CASH' | 'BANK_TRANSFER' | 'CHEQUE';
+
+export type SupplierLedgerEntryType =
+  | 'PURCHASE_INVOICE'
+  | 'PURCHASE_VOID'
+  | 'SUPPLIER_PAYMENT'
+  | 'PAYMENT_REVERSAL'
+  | 'PURCHASE_RETURN_CREDIT'
+  | 'ADVANCE_REFUND';
+
 export interface SupplierItem {
   id: string;
+  supplierCode: string | null;
   name: string;
   phone: string | null;
   email: string | null;
@@ -370,11 +381,46 @@ export interface SupplierItem {
   notes: string | null;
   isActive: boolean;
   invoiceCount: number;
+  totalInvoiceDuePaisa: string;
+  totalInvoiceDueDisplay: string;
+  availableAdvancePaisa: string;
+  availableAdvanceDisplay: string;
+  availableReturnCreditPaisa: string;
+  availableReturnCreditDisplay: string;
+  netPayablePaisa: string;
+  netPayableDisplay: string;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface SupplierDetail extends SupplierItem {
+  unpaidInvoices: Array<{
+    id: string;
+    invoiceNo: string;
+    supplierInvoiceNo: string | null;
+    invoiceDate: string;
+    grandTotalPaisa: string;
+    grandTotalDisplay: string;
+    totalSettledPaisa: string;
+    remainingDuePaisa: string;
+    remainingDueDisplay: string;
+  }>;
+  availableAdvances: Array<{
+    paymentId: string;
+    paymentNo: string;
+    method: SupplierPaymentMethod;
+    paidAt: string;
+    availableAdvancePaisa: string;
+    availableAdvanceDisplay: string;
+  }>;
+  availableReturnCredits: Array<{
+    purchaseReturnId: string;
+    returnNo: string;
+    originalPurchaseInvoiceId: string;
+    returnedAt: string;
+    availableCreditPaisa: string;
+    availableCreditDisplay: string;
+  }>;
   recentInvoices: Array<{
     id: string;
     invoiceNo: string | null;
@@ -382,8 +428,223 @@ export interface SupplierDetail extends SupplierItem {
     invoiceDate: string;
     status: PurchaseInvoiceStatus;
     grandTotalPaisa: string;
+    remainingDuePaisa?: string;
     createdAt: string;
   }>;
+}
+
+export interface SupplierPayablesSummary {
+  totalSuppliers: number;
+  activeSupplierCount: number;
+  suppliersWithPayableCount: number;
+  totalInvoiceDuePaisa: string;
+  totalInvoiceDueDisplay: string;
+  totalAvailableAdvancePaisa: string;
+  totalAvailableAdvanceDisplay: string;
+  totalAvailableReturnCreditPaisa: string;
+  totalAvailableReturnCreditDisplay: string;
+  totalNetPayablePaisa: string;
+  totalNetPayableDisplay: string;
+}
+
+export interface SupplierPaymentRecord {
+  id: string;
+  paymentNo: string;
+  supplierId: string;
+  supplierCode: string | null;
+  supplierName: string | null;
+  type: 'INVOICE_PAYMENT' | 'ADVANCE';
+  method: SupplierPaymentMethod;
+  amountPaisa: string;
+  amountDisplay: string;
+  unallocatedPaisa: string;
+  unallocatedDisplay: string;
+  availableAdvancePaisa?: string;
+  availableAdvanceDisplay?: string;
+  maxReversiblePaisa?: string;
+  maxReversibleDisplay?: string;
+  referenceNo: string | null;
+  notes: string | null;
+  paidAt: string;
+  actorId: string;
+  actorName: string;
+  allocations: Array<{
+    id: string;
+    purchaseInvoiceId: string;
+    invoiceNo: string;
+    allocatedPaisa: string;
+    allocatedDisplay: string;
+    reversedPaisa: string;
+    reversedDisplay: string;
+    remainingAllocatedPaisa: string;
+    remainingAllocatedDisplay: string;
+    createdAt: string;
+  }>;
+  reversals: Array<{
+    id: string;
+    reversalNo: string;
+    reversalAmountPaisa: string;
+    reversalAmountDisplay: string;
+    unallocatedReversedPaisa: string;
+    unallocatedReversedDisplay: string;
+    reason: string;
+    reversedAt: string;
+    actorId: string;
+    actorName: string;
+  }>;
+  createdAt: string;
+}
+
+export interface SupplierPaymentPage {
+  items: SupplierPaymentRecord[];
+  nextCursor: { paidAt: string; id: string } | null;
+}
+
+export interface SupplierLedgerStatement {
+  supplier: {
+    id: string;
+    supplierCode: string | null;
+    name: string;
+    phone: string | null;
+  };
+  openingBalancePaisa: string;
+  openingBalanceDisplay: string;
+  closingBalancePaisa: string;
+  closingBalanceDisplay: string;
+  currentSummary: {
+    totalInvoiceDuePaisa: string;
+    totalInvoiceDueDisplay: string;
+    availableAdvancePaisa: string;
+    availableAdvanceDisplay: string;
+    availableReturnCreditPaisa: string;
+    availableReturnCreditDisplay: string;
+    netPayablePaisa: string;
+    netPayableDisplay: string;
+  };
+  items: Array<{
+    id: string;
+    supplierId: string;
+    entryType: SupplierLedgerEntryType;
+    referenceType: string;
+    referenceId: string;
+    debitPaisa: string;
+    debitDisplay: string;
+    creditPaisa: string;
+    creditDisplay: string;
+    runningPayablePaisa: string;
+    runningPayableDisplay: string;
+    description: string;
+    occurredAt: string;
+    actorId: string;
+    actorName: string;
+  }>;
+  nextCursor: { occurredAt: string; id: string } | null;
+}
+
+export interface PurchaseReturnContext {
+  purchaseInvoiceId: string;
+  invoiceNo: string;
+  supplierId: string;
+  supplierCode: string | null;
+  supplierName: string;
+  supplierIsActive: boolean;
+  grandTotalPaisa: string;
+  grandTotalDisplay: string;
+  remainingDuePaisa: string;
+  remainingDueDisplay: string;
+  items: Array<{
+    purchaseInvoiceItemId: string;
+    variantId: string;
+    sku: string;
+    designName: string;
+    sizeName: string;
+    colorName: string;
+    purchasedQuantity: number;
+    alreadyReturnedQty: number;
+    eligibleReturnableQty: number;
+    unitCostPaisa: string;
+    unitCostDisplay: string;
+    batches: Array<{
+      stockBatchId: string;
+      allocatedQuantity: number;
+      batchRemainingQty: number;
+      batchReturnedQty: number;
+      eligibleReturnableQty: number;
+      unitCostPaisa: string;
+      unitCostDisplay: string;
+    }>;
+  }>;
+}
+
+export interface PurchaseReturnRecord {
+  id: string;
+  returnNo: string;
+  originalPurchaseInvoiceId: string;
+  originalInvoiceNo: string;
+  supplierId: string;
+  supplierCode: string | null;
+  supplierName: string | null;
+  status: string;
+  totalReturnValuePaisa: string;
+  totalReturnValueDisplay: string;
+  supplierCreditPaisa: string;
+  supplierCreditDisplay: string;
+  cashRefundPaisa: string;
+  cashRefundDisplay: string;
+  availableCreditPaisa: string;
+  availableCreditDisplay: string;
+  reason: string;
+  notes: string | null;
+  returnedAt: string;
+  actorId: string;
+  actorName: string;
+  items: Array<{
+    id: string;
+    originalPurchaseItemId: string;
+    variantId: string;
+    sku: string | null;
+    designName: string | null;
+    sizeName: string | null;
+    colorName: string | null;
+    quantity: number;
+    unitCostPaisa: string;
+    unitCostDisplay: string;
+    lineReturnValuePaisa: string;
+    lineReturnValueDisplay: string;
+    batchMovements: Array<{
+      id: string;
+      stockBatchId: string;
+      stockMovementId: string;
+      quantity: number;
+      unitCostPaisa: string;
+      totalCostPaisa: string;
+    }>;
+  }>;
+  settlements: Array<{
+    id: string;
+    direction: string;
+    method: string;
+    amountPaisa: string;
+    amountDisplay: string;
+    referenceNo: string | null;
+    settledAt: string;
+  }>;
+  creditAllocations: Array<{
+    id: string;
+    targetPurchaseInvoiceId: string;
+    targetInvoiceNo: string;
+    allocatedPaisa: string;
+    allocatedDisplay: string;
+    reversedPaisa: string;
+    remainingAllocatedPaisa: string;
+    allocatedAt: string;
+  }>;
+  createdAt: string;
+}
+
+export interface PurchaseReturnPage {
+  items: PurchaseReturnRecord[];
+  nextCursor: { returnedAt: string; id: string } | null;
 }
 
 export interface SupplierPage {
@@ -522,6 +783,9 @@ export interface SaleRecord {
   id: string;
   invoiceNo: string;
   clientRequestId: string | null;
+  customerId: string | null;
+  customerCode: string | null;
+  customerName: string | null;
   status: 'COMPLETED';
   subtotalPaisa: string;
   subtotalDisplay: string;
@@ -531,6 +795,12 @@ export interface SaleRecord {
   invoiceDiscountDisplay: string;
   grandTotalPaisa: string;
   grandTotalDisplay: string;
+  creditAmountPaisa: string;
+  creditAmountDisplay: string;
+  advanceAppliedPaisa: string;
+  advanceAppliedDisplay: string;
+  initialRemainingDuePaisa: string;
+  initialRemainingDueDisplay: string;
   knownCogsPaisa: string;
   knownCogsDisplay: string;
   unknownCostUnits: number;
@@ -560,9 +830,21 @@ export type ReturnType = 'RETURN' | 'EXCHANGE';
 export type ReturnCondition = 'SALEABLE' | 'DAMAGED' | 'DEFECTIVE';
 export type ReturnSettlementType =
   | 'CASH_REFUND'
+  | 'CUSTOMER_CREDIT'
+  | 'MIXED_CREDIT_AND_CASH_REFUND'
   | 'CASH_ADDITIONAL_PAYMENT'
   | 'EVEN_EXCHANGE'
   | 'NO_CASH_MOVEMENT';
+export type RefundSettlementMode =
+  | 'CASH_REFUND'
+  | 'CUSTOMER_CREDIT'
+  | 'MIXED'
+  | 'AUTO_CREDIT_THEN_CASH';
+export type ReturnCreditAllocationMode =
+  | 'SOURCE_THEN_FIFO'
+  | 'SOURCE_ONLY'
+  | 'MANUAL'
+  | 'UNALLOCATED';
 export type DamagedStockStatus = 'QUARANTINED' | 'WRITTEN_OFF' | 'RETURNED_TO_SUPPLIER';
 
 export interface SaleReturnContextItem {
@@ -587,6 +869,13 @@ export interface SaleReturnContextItem {
 export interface SaleReturnContext {
   saleId: string;
   invoiceNo: string;
+  customer: {
+    customerId: string;
+    customerCode: string;
+    customerName: string;
+    totalInvoiceDuePaisa: string;
+    totalInvoiceDueDisplay: string;
+  } | null;
   soldAt: string;
   grandTotalPaisa: string;
   grandTotalDisplay: string;
@@ -660,8 +949,13 @@ export interface SalesReturnRecord {
   netDifferencePaisa: string;
   netDifferenceDisplay: string;
   settlementType: ReturnSettlementType;
+  customerId: string | null;
+  customerCode: string | null;
+  customerName: string | null;
   cashRefundPaisa: string;
   cashRefundDisplay: string;
+  customerCreditPaisa: string;
+  customerCreditDisplay: string;
   cashReceivedPaisa: string;
   cashReceivedDisplay: string;
   changeReturnedPaisa: string;
@@ -711,10 +1005,32 @@ export interface SalesReturnRecord {
     lineTotalPaisa: string;
     lineTotalDisplay: string;
   }>;
+  settlements?: Array<{
+    id: string;
+    direction: 'OUTBOUND_REFUND' | 'ACCOUNT_CREDIT' | 'INBOUND_PAYMENT' | 'NONE';
+    method: 'CASH' | 'CUSTOMER_CREDIT' | 'NONE';
+    settlementAmountPaisa: string;
+    settlementAmountDisplay: string;
+    cashTenderedPaisa: string;
+    cashTenderedDisplay: string;
+    changeReturnedPaisa: string;
+    changeReturnedDisplay: string;
+    settledAt: string;
+    actorId: string;
+    actorName: string;
+  }>;
+  creditAllocations?: Array<{
+    id: string;
+    sourceSaleId: string;
+    targetSaleId: string;
+    targetInvoiceNo: string;
+    allocatedPaisa: string;
+    allocatedDisplay: string;
+  }>;
   settlement: {
     id: string;
-    direction: 'OUTBOUND_REFUND' | 'INBOUND_PAYMENT' | 'NONE';
-    method: 'CASH' | 'NONE';
+    direction: 'OUTBOUND_REFUND' | 'ACCOUNT_CREDIT' | 'INBOUND_PAYMENT' | 'NONE';
+    method: 'CASH' | 'CUSTOMER_CREDIT' | 'NONE';
     settlementAmountPaisa: string;
     settlementAmountDisplay: string;
     cashTenderedPaisa: string;
@@ -725,6 +1041,163 @@ export interface SalesReturnRecord {
     actorId: string;
     actorName: string;
   } | null;
+}
+
+export interface CustomerItem {
+  id: string;
+  customerCode: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  notes: string | null;
+  creditLimitPaisa: string | null;
+  creditLimitDisplay: string | null;
+  isActive: boolean;
+  totalInvoiceDuePaisa: string;
+  totalInvoiceDueDisplay: string;
+  availableAdvancePaisa: string;
+  availableAdvanceDisplay: string;
+  netBalancePaisa: string;
+  netBalanceDisplay: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerPage {
+  items: CustomerItem[];
+  nextCursor: { name: string; id: string } | null;
+}
+
+export interface CustomerDetail extends CustomerItem {
+  paymentAdvanceAvailablePaisa: string;
+  paymentAdvanceAvailableDisplay: string;
+  returnCreditAvailablePaisa: string;
+  returnCreditAvailableDisplay: string;
+  unpaidInvoices: Array<{
+    saleId: string;
+    invoiceNo: string;
+    soldAt: string;
+    grandTotalPaisa: string;
+    grandTotalDisplay: string;
+    creditAmountPaisa: string;
+    creditAmountDisplay: string;
+    remainingDuePaisa: string;
+    remainingDueDisplay: string;
+  }>;
+  availablePaymentAdvances: Array<{
+    paymentId: string;
+    receiptNo: string;
+    receivedAt: string;
+    availableAdvancePaisa: string;
+    availableAdvanceDisplay: string;
+  }>;
+  availableReturnCredits: Array<{
+    salesReturnId: string;
+    returnNo: string;
+    originalSaleId: string;
+    processedAt: string;
+    availableCreditPaisa: string;
+    availableCreditDisplay: string;
+  }>;
+}
+
+export interface CustomerReceivablesSummary {
+  totalCustomers: number;
+  customersWithPendingDebt: number;
+  totalReceivablePaisa: string;
+  totalReceivableDisplay: string;
+  totalAdvanceLiabilityPaisa: string;
+  totalAdvanceLiabilityDisplay: string;
+}
+
+export interface CustomerPaymentRecord {
+  id: string;
+  receiptNo: string;
+  clientRequestId: string | null;
+  customerId: string;
+  customerName: string;
+  customerCode: string;
+  type: 'PAYMENT' | 'ADVANCE_DEPOSIT';
+  method: 'CASH';
+  amountPaisa: string;
+  amountDisplay: string;
+  cashTenderedPaisa: string;
+  cashTenderedDisplay: string;
+  changeReturnedPaisa: string;
+  changeReturnedDisplay: string;
+  unallocatedPaisa: string;
+  unallocatedDisplay: string;
+  referenceNo: string | null;
+  notes: string | null;
+  receivedAt: string;
+  actorId: string;
+  actorName: string;
+  allocations: Array<{
+    id: string;
+    saleId: string;
+    invoiceNo: string;
+    allocatedPaisa: string;
+    allocatedDisplay: string;
+  }>;
+  reversals: Array<{
+    id: string;
+    reversalNo: string;
+    reversalAmountPaisa: string;
+    reversalAmountDisplay: string;
+    unallocatedReversedPaisa: string;
+    reason: string;
+    reversedAt: string;
+    actorName: string;
+  }>;
+}
+
+export interface CustomerPaymentPage {
+  items: CustomerPaymentRecord[];
+  nextCursor: { receivedAt: string; id: string } | null;
+}
+
+export interface CustomerLedgerEntryRecord {
+  id: string;
+  entryType:
+    | 'OPENING_BALANCE'
+    | 'CREDIT_SALE'
+    | 'POS_PAYMENT'
+    | 'CUSTOMER_PAYMENT'
+    | 'PAYMENT_REVERSAL'
+    | 'RETURN_CREDIT'
+    | 'ADVANCE_REFUND';
+  referenceType: string;
+  referenceId: string;
+  debitPaisa: string;
+  debitDisplay: string;
+  creditPaisa: string;
+  creditDisplay: string;
+  runningBalancePaisa: string;
+  runningBalanceDisplay: string;
+  balanceDirection: 'DR' | 'CR' | 'NIL';
+  description: string;
+  occurredAt: string;
+  actorName: string;
+}
+
+export interface CustomerLedgerStatement {
+  customer: {
+    id: string;
+    customerCode: string;
+    name: string;
+    phone: string | null;
+  };
+  openingBalancePaisa: string;
+  openingBalanceDisplay: string;
+  totalDebitsPaisa: string;
+  totalDebitsDisplay: string;
+  totalCreditsPaisa: string;
+  totalCreditsDisplay: string;
+  closingBalancePaisa: string;
+  closingBalanceDisplay: string;
+  items: CustomerLedgerEntryRecord[];
+  nextCursor: { occurredAt: string; id: string } | null;
 }
 
 export interface SalesReturnPage {
@@ -1006,8 +1479,19 @@ export interface OpeningStockCommitResult {
   unknownCostUnits: number;
 }
 
+export type SupplierPaymentMethod = 'CASH' | 'BANK_TRANSFER' | 'CHEQUE';
+
+export type SupplierLedgerEntryType =
+  | 'PURCHASE_INVOICE'
+  | 'PURCHASE_VOID'
+  | 'SUPPLIER_PAYMENT'
+  | 'PAYMENT_REVERSAL'
+  | 'PURCHASE_RETURN_CREDIT'
+  | 'ADVANCE_REFUND';
+
 export interface SupplierItem {
   id: string;
+  supplierCode: string | null;
   name: string;
   phone: string | null;
   email: string | null;
@@ -1015,11 +1499,46 @@ export interface SupplierItem {
   notes: string | null;
   isActive: boolean;
   invoiceCount: number;
+  totalInvoiceDuePaisa: string;
+  totalInvoiceDueDisplay: string;
+  availableAdvancePaisa: string;
+  availableAdvanceDisplay: string;
+  availableReturnCreditPaisa: string;
+  availableReturnCreditDisplay: string;
+  netPayablePaisa: string;
+  netPayableDisplay: string;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface SupplierDetail extends SupplierItem {
+  unpaidInvoices: Array<{
+    id: string;
+    invoiceNo: string;
+    supplierInvoiceNo: string | null;
+    invoiceDate: string;
+    grandTotalPaisa: string;
+    grandTotalDisplay: string;
+    totalSettledPaisa: string;
+    remainingDuePaisa: string;
+    remainingDueDisplay: string;
+  }>;
+  availableAdvances: Array<{
+    paymentId: string;
+    paymentNo: string;
+    method: SupplierPaymentMethod;
+    paidAt: string;
+    availableAdvancePaisa: string;
+    availableAdvanceDisplay: string;
+  }>;
+  availableReturnCredits: Array<{
+    purchaseReturnId: string;
+    returnNo: string;
+    originalPurchaseInvoiceId: string;
+    returnedAt: string;
+    availableCreditPaisa: string;
+    availableCreditDisplay: string;
+  }>;
   recentInvoices: Array<{
     id: string;
     invoiceNo: string | null;
@@ -1027,8 +1546,223 @@ export interface SupplierDetail extends SupplierItem {
     invoiceDate: string;
     status: PurchaseInvoiceStatus;
     grandTotalPaisa: string;
+    remainingDuePaisa?: string;
     createdAt: string;
   }>;
+}
+
+export interface SupplierPayablesSummary {
+  totalSuppliers: number;
+  activeSupplierCount: number;
+  suppliersWithPayableCount: number;
+  totalInvoiceDuePaisa: string;
+  totalInvoiceDueDisplay: string;
+  totalAvailableAdvancePaisa: string;
+  totalAvailableAdvanceDisplay: string;
+  totalAvailableReturnCreditPaisa: string;
+  totalAvailableReturnCreditDisplay: string;
+  totalNetPayablePaisa: string;
+  totalNetPayableDisplay: string;
+}
+
+export interface SupplierPaymentRecord {
+  id: string;
+  paymentNo: string;
+  supplierId: string;
+  supplierCode: string | null;
+  supplierName: string | null;
+  type: 'INVOICE_PAYMENT' | 'ADVANCE';
+  method: SupplierPaymentMethod;
+  amountPaisa: string;
+  amountDisplay: string;
+  unallocatedPaisa: string;
+  unallocatedDisplay: string;
+  availableAdvancePaisa?: string;
+  availableAdvanceDisplay?: string;
+  maxReversiblePaisa?: string;
+  maxReversibleDisplay?: string;
+  referenceNo: string | null;
+  notes: string | null;
+  paidAt: string;
+  actorId: string;
+  actorName: string;
+  allocations: Array<{
+    id: string;
+    purchaseInvoiceId: string;
+    invoiceNo: string;
+    allocatedPaisa: string;
+    allocatedDisplay: string;
+    reversedPaisa: string;
+    reversedDisplay: string;
+    remainingAllocatedPaisa: string;
+    remainingAllocatedDisplay: string;
+    createdAt: string;
+  }>;
+  reversals: Array<{
+    id: string;
+    reversalNo: string;
+    reversalAmountPaisa: string;
+    reversalAmountDisplay: string;
+    unallocatedReversedPaisa: string;
+    unallocatedReversedDisplay: string;
+    reason: string;
+    reversedAt: string;
+    actorId: string;
+    actorName: string;
+  }>;
+  createdAt: string;
+}
+
+export interface SupplierPaymentPage {
+  items: SupplierPaymentRecord[];
+  nextCursor: { paidAt: string; id: string } | null;
+}
+
+export interface SupplierLedgerStatement {
+  supplier: {
+    id: string;
+    supplierCode: string | null;
+    name: string;
+    phone: string | null;
+  };
+  openingBalancePaisa: string;
+  openingBalanceDisplay: string;
+  closingBalancePaisa: string;
+  closingBalanceDisplay: string;
+  currentSummary: {
+    totalInvoiceDuePaisa: string;
+    totalInvoiceDueDisplay: string;
+    availableAdvancePaisa: string;
+    availableAdvanceDisplay: string;
+    availableReturnCreditPaisa: string;
+    availableReturnCreditDisplay: string;
+    netPayablePaisa: string;
+    netPayableDisplay: string;
+  };
+  items: Array<{
+    id: string;
+    supplierId: string;
+    entryType: SupplierLedgerEntryType;
+    referenceType: string;
+    referenceId: string;
+    debitPaisa: string;
+    debitDisplay: string;
+    creditPaisa: string;
+    creditDisplay: string;
+    runningPayablePaisa: string;
+    runningPayableDisplay: string;
+    description: string;
+    occurredAt: string;
+    actorId: string;
+    actorName: string;
+  }>;
+  nextCursor: { occurredAt: string; id: string } | null;
+}
+
+export interface PurchaseReturnContext {
+  purchaseInvoiceId: string;
+  invoiceNo: string;
+  supplierId: string;
+  supplierCode: string | null;
+  supplierName: string;
+  supplierIsActive: boolean;
+  grandTotalPaisa: string;
+  grandTotalDisplay: string;
+  remainingDuePaisa: string;
+  remainingDueDisplay: string;
+  items: Array<{
+    purchaseInvoiceItemId: string;
+    variantId: string;
+    sku: string;
+    designName: string;
+    sizeName: string;
+    colorName: string;
+    purchasedQuantity: number;
+    alreadyReturnedQty: number;
+    eligibleReturnableQty: number;
+    unitCostPaisa: string;
+    unitCostDisplay: string;
+    batches: Array<{
+      stockBatchId: string;
+      allocatedQuantity: number;
+      batchRemainingQty: number;
+      batchReturnedQty: number;
+      eligibleReturnableQty: number;
+      unitCostPaisa: string;
+      unitCostDisplay: string;
+    }>;
+  }>;
+}
+
+export interface PurchaseReturnRecord {
+  id: string;
+  returnNo: string;
+  originalPurchaseInvoiceId: string;
+  originalInvoiceNo: string;
+  supplierId: string;
+  supplierCode: string | null;
+  supplierName: string | null;
+  status: string;
+  totalReturnValuePaisa: string;
+  totalReturnValueDisplay: string;
+  supplierCreditPaisa: string;
+  supplierCreditDisplay: string;
+  cashRefundPaisa: string;
+  cashRefundDisplay: string;
+  availableCreditPaisa: string;
+  availableCreditDisplay: string;
+  reason: string;
+  notes: string | null;
+  returnedAt: string;
+  actorId: string;
+  actorName: string;
+  items: Array<{
+    id: string;
+    originalPurchaseItemId: string;
+    variantId: string;
+    sku: string | null;
+    designName: string | null;
+    sizeName: string | null;
+    colorName: string | null;
+    quantity: number;
+    unitCostPaisa: string;
+    unitCostDisplay: string;
+    lineReturnValuePaisa: string;
+    lineReturnValueDisplay: string;
+    batchMovements: Array<{
+      id: string;
+      stockBatchId: string;
+      stockMovementId: string;
+      quantity: number;
+      unitCostPaisa: string;
+      totalCostPaisa: string;
+    }>;
+  }>;
+  settlements: Array<{
+    id: string;
+    direction: string;
+    method: string;
+    amountPaisa: string;
+    amountDisplay: string;
+    referenceNo: string | null;
+    settledAt: string;
+  }>;
+  creditAllocations: Array<{
+    id: string;
+    targetPurchaseInvoiceId: string;
+    targetInvoiceNo: string;
+    allocatedPaisa: string;
+    allocatedDisplay: string;
+    reversedPaisa: string;
+    remainingAllocatedPaisa: string;
+    allocatedAt: string;
+  }>;
+  createdAt: string;
+}
+
+export interface PurchaseReturnPage {
+  items: PurchaseReturnRecord[];
+  nextCursor: { returnedAt: string; id: string } | null;
 }
 
 export interface SupplierPage {
@@ -1167,6 +1901,9 @@ export interface SaleRecord {
   id: string;
   invoiceNo: string;
   clientRequestId: string | null;
+  customerId: string | null;
+  customerCode: string | null;
+  customerName: string | null;
   status: 'COMPLETED';
   subtotalPaisa: string;
   subtotalDisplay: string;
@@ -1176,6 +1913,12 @@ export interface SaleRecord {
   invoiceDiscountDisplay: string;
   grandTotalPaisa: string;
   grandTotalDisplay: string;
+  creditAmountPaisa: string;
+  creditAmountDisplay: string;
+  advanceAppliedPaisa: string;
+  advanceAppliedDisplay: string;
+  initialRemainingDuePaisa: string;
+  initialRemainingDueDisplay: string;
   knownCogsPaisa: string;
   knownCogsDisplay: string;
   unknownCostUnits: number;
@@ -1205,9 +1948,21 @@ export type ReturnType = 'RETURN' | 'EXCHANGE';
 export type ReturnCondition = 'SALEABLE' | 'DAMAGED' | 'DEFECTIVE';
 export type ReturnSettlementType =
   | 'CASH_REFUND'
+  | 'CUSTOMER_CREDIT'
+  | 'MIXED_CREDIT_AND_CASH_REFUND'
   | 'CASH_ADDITIONAL_PAYMENT'
   | 'EVEN_EXCHANGE'
   | 'NO_CASH_MOVEMENT';
+export type RefundSettlementMode =
+  | 'CASH_REFUND'
+  | 'CUSTOMER_CREDIT'
+  | 'MIXED'
+  | 'AUTO_CREDIT_THEN_CASH';
+export type ReturnCreditAllocationMode =
+  | 'SOURCE_THEN_FIFO'
+  | 'SOURCE_ONLY'
+  | 'MANUAL'
+  | 'UNALLOCATED';
 export type DamagedStockStatus = 'QUARANTINED' | 'WRITTEN_OFF' | 'RETURNED_TO_SUPPLIER';
 
 export interface SaleReturnContextItem {
@@ -1232,6 +1987,13 @@ export interface SaleReturnContextItem {
 export interface SaleReturnContext {
   saleId: string;
   invoiceNo: string;
+  customer: {
+    customerId: string;
+    customerCode: string;
+    customerName: string;
+    totalInvoiceDuePaisa: string;
+    totalInvoiceDueDisplay: string;
+  } | null;
   soldAt: string;
   grandTotalPaisa: string;
   grandTotalDisplay: string;
@@ -1305,8 +2067,13 @@ export interface SalesReturnRecord {
   netDifferencePaisa: string;
   netDifferenceDisplay: string;
   settlementType: ReturnSettlementType;
+  customerId: string | null;
+  customerCode: string | null;
+  customerName: string | null;
   cashRefundPaisa: string;
   cashRefundDisplay: string;
+  customerCreditPaisa: string;
+  customerCreditDisplay: string;
   cashReceivedPaisa: string;
   cashReceivedDisplay: string;
   changeReturnedPaisa: string;
@@ -1356,10 +2123,32 @@ export interface SalesReturnRecord {
     lineTotalPaisa: string;
     lineTotalDisplay: string;
   }>;
+  settlements?: Array<{
+    id: string;
+    direction: 'OUTBOUND_REFUND' | 'ACCOUNT_CREDIT' | 'INBOUND_PAYMENT' | 'NONE';
+    method: 'CASH' | 'CUSTOMER_CREDIT' | 'NONE';
+    settlementAmountPaisa: string;
+    settlementAmountDisplay: string;
+    cashTenderedPaisa: string;
+    cashTenderedDisplay: string;
+    changeReturnedPaisa: string;
+    changeReturnedDisplay: string;
+    settledAt: string;
+    actorId: string;
+    actorName: string;
+  }>;
+  creditAllocations?: Array<{
+    id: string;
+    sourceSaleId: string;
+    targetSaleId: string;
+    targetInvoiceNo: string;
+    allocatedPaisa: string;
+    allocatedDisplay: string;
+  }>;
   settlement: {
     id: string;
-    direction: 'OUTBOUND_REFUND' | 'INBOUND_PAYMENT' | 'NONE';
-    method: 'CASH' | 'NONE';
+    direction: 'OUTBOUND_REFUND' | 'ACCOUNT_CREDIT' | 'INBOUND_PAYMENT' | 'NONE';
+    method: 'CASH' | 'CUSTOMER_CREDIT' | 'NONE';
     settlementAmountPaisa: string;
     settlementAmountDisplay: string;
     cashTenderedPaisa: string;
@@ -1370,6 +2159,163 @@ export interface SalesReturnRecord {
     actorId: string;
     actorName: string;
   } | null;
+}
+
+export interface CustomerItem {
+  id: string;
+  customerCode: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  notes: string | null;
+  creditLimitPaisa: string | null;
+  creditLimitDisplay: string | null;
+  isActive: boolean;
+  totalInvoiceDuePaisa: string;
+  totalInvoiceDueDisplay: string;
+  availableAdvancePaisa: string;
+  availableAdvanceDisplay: string;
+  netBalancePaisa: string;
+  netBalanceDisplay: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerPage {
+  items: CustomerItem[];
+  nextCursor: { name: string; id: string } | null;
+}
+
+export interface CustomerDetail extends CustomerItem {
+  paymentAdvanceAvailablePaisa: string;
+  paymentAdvanceAvailableDisplay: string;
+  returnCreditAvailablePaisa: string;
+  returnCreditAvailableDisplay: string;
+  unpaidInvoices: Array<{
+    saleId: string;
+    invoiceNo: string;
+    soldAt: string;
+    grandTotalPaisa: string;
+    grandTotalDisplay: string;
+    creditAmountPaisa: string;
+    creditAmountDisplay: string;
+    remainingDuePaisa: string;
+    remainingDueDisplay: string;
+  }>;
+  availablePaymentAdvances: Array<{
+    paymentId: string;
+    receiptNo: string;
+    receivedAt: string;
+    availableAdvancePaisa: string;
+    availableAdvanceDisplay: string;
+  }>;
+  availableReturnCredits: Array<{
+    salesReturnId: string;
+    returnNo: string;
+    originalSaleId: string;
+    processedAt: string;
+    availableCreditPaisa: string;
+    availableCreditDisplay: string;
+  }>;
+}
+
+export interface CustomerReceivablesSummary {
+  totalCustomers: number;
+  customersWithPendingDebt: number;
+  totalReceivablePaisa: string;
+  totalReceivableDisplay: string;
+  totalAdvanceLiabilityPaisa: string;
+  totalAdvanceLiabilityDisplay: string;
+}
+
+export interface CustomerPaymentRecord {
+  id: string;
+  receiptNo: string;
+  clientRequestId: string | null;
+  customerId: string;
+  customerName: string;
+  customerCode: string;
+  type: 'PAYMENT' | 'ADVANCE_DEPOSIT';
+  method: 'CASH';
+  amountPaisa: string;
+  amountDisplay: string;
+  cashTenderedPaisa: string;
+  cashTenderedDisplay: string;
+  changeReturnedPaisa: string;
+  changeReturnedDisplay: string;
+  unallocatedPaisa: string;
+  unallocatedDisplay: string;
+  referenceNo: string | null;
+  notes: string | null;
+  receivedAt: string;
+  actorId: string;
+  actorName: string;
+  allocations: Array<{
+    id: string;
+    saleId: string;
+    invoiceNo: string;
+    allocatedPaisa: string;
+    allocatedDisplay: string;
+  }>;
+  reversals: Array<{
+    id: string;
+    reversalNo: string;
+    reversalAmountPaisa: string;
+    reversalAmountDisplay: string;
+    unallocatedReversedPaisa: string;
+    reason: string;
+    reversedAt: string;
+    actorName: string;
+  }>;
+}
+
+export interface CustomerPaymentPage {
+  items: CustomerPaymentRecord[];
+  nextCursor: { receivedAt: string; id: string } | null;
+}
+
+export interface CustomerLedgerEntryRecord {
+  id: string;
+  entryType:
+    | 'OPENING_BALANCE'
+    | 'CREDIT_SALE'
+    | 'POS_PAYMENT'
+    | 'CUSTOMER_PAYMENT'
+    | 'PAYMENT_REVERSAL'
+    | 'RETURN_CREDIT'
+    | 'ADVANCE_REFUND';
+  referenceType: string;
+  referenceId: string;
+  debitPaisa: string;
+  debitDisplay: string;
+  creditPaisa: string;
+  creditDisplay: string;
+  runningBalancePaisa: string;
+  runningBalanceDisplay: string;
+  balanceDirection: 'DR' | 'CR' | 'NIL';
+  description: string;
+  occurredAt: string;
+  actorName: string;
+}
+
+export interface CustomerLedgerStatement {
+  customer: {
+    id: string;
+    customerCode: string;
+    name: string;
+    phone: string | null;
+  };
+  openingBalancePaisa: string;
+  openingBalanceDisplay: string;
+  totalDebitsPaisa: string;
+  totalDebitsDisplay: string;
+  totalCreditsPaisa: string;
+  totalCreditsDisplay: string;
+  closingBalancePaisa: string;
+  closingBalanceDisplay: string;
+  items: CustomerLedgerEntryRecord[];
+  nextCursor: { occurredAt: string; id: string } | null;
 }
 
 export interface SalesReturnPage {
@@ -1623,8 +2569,23 @@ export interface PoshakBridge {
       cursor?: { name: string; id: string } | null;
       search?: string;
       includeInactive?: boolean;
+      onlyWithPendingBalance?: boolean;
     }) => Promise<IpcResult<SupplierPage>>;
     get: (query: { id: string }) => Promise<IpcResult<SupplierDetail>>;
+    summary: () => Promise<IpcResult<SupplierPayablesSummary>>;
+    verifyReconciliation: (query: { supplierId: string }) => Promise<
+      IpcResult<{
+        supplierId: string;
+        isReconciled: boolean;
+        totalInvoiceDuePaisa: string;
+        totalAvailableAdvancePaisa: string;
+        totalAvailableReturnCreditPaisa: string;
+        computedNetPayablePaisa: string;
+        ledgerPayableBalancePaisa: string;
+        lastRunningPayablePaisa: string;
+        ledgerEntryCount: number;
+      }>
+    >;
     create: (payload: {
       name: string;
       phone?: string | null;
@@ -1641,6 +2602,200 @@ export interface PoshakBridge {
       notes?: string | null;
       isActive?: boolean;
     }) => Promise<IpcResult<SupplierItem>>;
+    archive: (payload: { id: string }) => Promise<IpcResult<SupplierItem>>;
+    restore: (payload: { id: string }) => Promise<IpcResult<SupplierItem>>;
+    recordPayment: (payload: {
+      clientRequestId?: string;
+      supplierId: string;
+      type?: 'INVOICE_PAYMENT' | 'ADVANCE';
+      method?: SupplierPaymentMethod;
+      amountPkr: string;
+      allocationMode?: 'AUTO_FIFO' | 'MANUAL' | 'UNALLOCATED_ADVANCE';
+      allocations?: Array<{ purchaseInvoiceId: string; amountPkr: string }>;
+      referenceNo?: string | null;
+      notes?: string | null;
+      paidAt?: string;
+    }) => Promise<IpcResult<{ payment: SupplierPaymentRecord; idempotentReplay: boolean }>>;
+    reversePayment: (payload: {
+      clientRequestId?: string;
+      paymentId: string;
+      reason: string;
+      allocationReversals?: Array<{ allocationId: string; amountPkr: string }>;
+      unallocatedReversePkr?: string;
+      fullReversal?: boolean;
+    }) => Promise<
+      IpcResult<{
+        reversal: {
+          id: string;
+          reversalNo: string;
+          originalPaymentId: string;
+          supplierId: string;
+          reversalAmountPaisa: string;
+          reversalAmountDisplay: string;
+          unallocatedReversedPaisa: string;
+          reason: string;
+          reversedAt: string;
+        };
+        idempotentReplay: boolean;
+      }>
+    >;
+    applyAdvance: (payload: {
+      clientRequestId?: string;
+      supplierId: string;
+      sourcePaymentId: string;
+      targetPurchaseInvoiceId: string;
+      amountPkr: string;
+    }) => Promise<
+      IpcResult<{
+        application: {
+          id: string;
+          supplierId: string;
+          sourcePaymentId: string;
+          targetPurchaseInvoiceId: string;
+          appliedPaisa: string;
+          appliedDisplay: string;
+          appliedAt: string;
+        };
+        idempotentReplay: boolean;
+      }>
+    >;
+    reverseAdvanceApplication: (payload: {
+      clientRequestId?: string;
+      applicationId: string;
+      amountPkr?: string;
+      reason: string;
+    }) => Promise<
+      IpcResult<{
+        reversal: {
+          id: string;
+          originalApplicationId: string;
+          supplierId: string;
+          reversedPaisa: string;
+          reversedDisplay: string;
+          reason: string;
+          reversedAt: string;
+        };
+        idempotentReplay: boolean;
+      }>
+    >;
+    allocateReturnCredit: (payload: {
+      clientRequestId?: string;
+      supplierId: string;
+      purchaseReturnId: string;
+      targetPurchaseInvoiceId: string;
+      amountPkr: string;
+    }) => Promise<
+      IpcResult<{
+        allocation: {
+          id: string;
+          purchaseReturnId: string;
+          sourcePurchaseInvoiceId: string;
+          targetPurchaseInvoiceId: string;
+          supplierId: string;
+          allocatedPaisa: string;
+          allocatedDisplay: string;
+          allocatedAt: string;
+        };
+        idempotentReplay: boolean;
+      }>
+    >;
+    reverseReturnCreditAllocation: (payload: {
+      clientRequestId?: string;
+      allocationId: string;
+      amountPkr?: string;
+      reason: string;
+    }) => Promise<
+      IpcResult<{
+        reversal: {
+          id: string;
+          originalAllocationId: string;
+          purchaseReturnId: string;
+          supplierId: string;
+          reversedPaisa: string;
+          reversedDisplay: string;
+          reason: string;
+          reversedAt: string;
+        };
+        idempotentReplay: boolean;
+      }>
+    >;
+    refundAdvance: (payload: {
+      clientRequestId?: string;
+      supplierId: string;
+      sourceType: 'PAYMENT' | 'RETURN_CREDIT';
+      sourcePaymentId?: string | null;
+      sourceReturnId?: string | null;
+      amountPkr: string;
+      method?: SupplierPaymentMethod;
+      referenceNo?: string | null;
+      reason: string;
+    }) => Promise<
+      IpcResult<{
+        refund: {
+          id: string;
+          refundNo: string;
+          supplierId: string;
+          sourceType: 'PAYMENT' | 'RETURN_CREDIT';
+          sourcePaymentId: string | null;
+          sourceReturnId: string | null;
+          amountPaisa: string;
+          amountDisplay: string;
+          method: SupplierPaymentMethod;
+          referenceNo: string | null;
+          reason: string;
+          refundedAt: string;
+        };
+        idempotentReplay: boolean;
+      }>
+    >;
+    listPayments: (query?: {
+      supplierId?: string;
+      limit?: number;
+      cursor?: { paidAt: string; id: string } | null;
+    }) => Promise<IpcResult<SupplierPaymentPage>>;
+    getPayment: (query: { id: string }) => Promise<IpcResult<SupplierPaymentRecord>>;
+    ledger: (query: {
+      supplierId: string;
+      fromDate?: string;
+      toDate?: string;
+      entryType?: SupplierLedgerEntryType;
+      limit?: number;
+      cursor?: { occurredAt: string; id: string } | null;
+    }) => Promise<IpcResult<SupplierLedgerStatement>>;
+    printPaymentReceipt: (payload: {
+      paymentId: string;
+      isReprint?: boolean;
+      paperWidthMm?: 58 | 80;
+      printerName?: string;
+    }) => Promise<IpcResult<PrintReceiptResult>>;
+    printStatement: (payload: {
+      supplierId: string;
+      fromDate?: string;
+      toDate?: string;
+      printerName?: string;
+    }) => Promise<IpcResult<PrintReceiptResult>>;
+  };
+  purchaseReturns: {
+    getContext: (query: { purchaseInvoiceId: string }) => Promise<IpcResult<PurchaseReturnContext>>;
+    create: (payload: {
+      clientRequestId?: string;
+      originalPurchaseInvoiceId: string;
+      reason: string;
+      notes?: string | null;
+      items: Array<{ originalPurchaseItemId: string; quantity: number; batchId?: string }>;
+      cashRefundPkr?: string;
+      cashRefundMethod?: SupplierPaymentMethod;
+      cashRefundReferenceNo?: string | null;
+      autoAllocateToOriginalInvoice?: boolean;
+      creditAllocations?: Array<{ targetPurchaseInvoiceId: string; amountPkr: string }>;
+    }) => Promise<IpcResult<{ purchaseReturn: PurchaseReturnRecord; idempotentReplay: boolean }>>;
+    list: (query?: {
+      supplierId?: string;
+      purchaseInvoiceId?: string;
+      limit?: number;
+      cursor?: { returnedAt: string; id: string } | null;
+    }) => Promise<IpcResult<PurchaseReturnPage>>;
+    get: (query: { id: string }) => Promise<IpcResult<PurchaseReturnRecord>>;
   };
   purchases: {
     list: (query?: {
@@ -1663,10 +2818,20 @@ export interface PoshakBridge {
     lookupBarcode: (payload: { code: string }) => Promise<IpcResult<PosBarcodeLookupResult>>;
     create: (payload: {
       clientRequestId?: string;
+      customerId?: string | null;
+      isCreditSale?: boolean;
+      advanceAppliedPkr?: string;
+      overrideCreditLimit?: boolean;
+      creditLimitOverrideReason?: string;
       invoiceDiscountPkr?: string;
       amountReceivedPkr: string;
       notes?: string | null;
-      items: Array<{ variantId: string; quantity: number; discountPkr?: string }>;
+      items: Array<{
+        variantId: string;
+        quantity: number;
+        discountPkr?: string;
+        unitPriceOverridePkr?: string;
+      }>;
     }) => Promise<IpcResult<{ sale: SaleRecord; idempotentReplay: boolean }>>;
     list: (query?: {
       limit?: number;
@@ -1693,6 +2858,10 @@ export interface PoshakBridge {
       reason: string;
       notes?: string | null;
       cashReceivedPkr?: string;
+      refundSettlementMode?: RefundSettlementMode;
+      customerCreditPkr?: string;
+      creditAllocationMode?: ReturnCreditAllocationMode;
+      creditAllocations?: Array<{ targetSaleId: string; amountPkr: string }>;
       returnItems: Array<{
         originalSaleItemId: string;
         quantity: number;
@@ -1733,6 +2902,687 @@ export interface PoshakBridge {
       reason: string;
     }) => Promise<IpcResult<DamagedStockRecordItem>>;
   };
+  customers: {
+    list: (query?: {
+      limit?: number;
+      cursor?: { name: string; id: string } | null;
+      search?: string;
+      includeInactive?: boolean;
+      onlyWithPendingBalance?: boolean;
+    }) => Promise<IpcResult<CustomerPage>>;
+    get: (query: { id: string }) => Promise<IpcResult<CustomerDetail>>;
+    summary: () => Promise<IpcResult<CustomerReceivablesSummary>>;
+    verifyReconciliation: (query: { id: string }) => Promise<
+      IpcResult<{
+        customerId: string;
+        isReconciled: boolean;
+        totalInvoiceDuePaisa: string;
+        paymentAdvanceAvailablePaisa: string;
+        returnCreditAvailablePaisa: string;
+        customerTotalOutstandingPaisa: string;
+        ledgerRunningBalancePaisa: string;
+      }>
+    >;
+    create: (payload: {
+      name: string;
+      phone?: string | null;
+      email?: string | null;
+      address?: string | null;
+      notes?: string | null;
+      creditLimitPkr?: string | null;
+    }) => Promise<IpcResult<CustomerItem>>;
+    update: (payload: {
+      id: string;
+      name?: string;
+      phone?: string | null;
+      email?: string | null;
+      address?: string | null;
+      notes?: string | null;
+      creditLimitPkr?: string | null;
+      isActive?: boolean;
+    }) => Promise<IpcResult<CustomerItem>>;
+    archive: (payload: { id: string }) => Promise<IpcResult<CustomerItem>>;
+    restore: (payload: { id: string }) => Promise<IpcResult<CustomerItem>>;
+    receivePayment: (payload: {
+      clientRequestId?: string;
+      customerId: string;
+      type?: 'PAYMENT' | 'ADVANCE_DEPOSIT';
+      amountPkr: string;
+      cashTenderedPkr?: string;
+      allocationMode?: 'AUTO_FIFO' | 'MANUAL' | 'UNALLOCATED_ADVANCE';
+      allocations?: Array<{ saleId: string; amountPkr: string }>;
+      allowAdvance?: boolean;
+      referenceNo?: string | null;
+      notes?: string | null;
+    }) => Promise<IpcResult<{ payment: CustomerPaymentRecord; idempotentReplay: boolean }>>;
+    reversePayment: (payload: {
+      clientRequestId?: string;
+      originalPaymentId: string;
+      reason: string;
+      reverseAll?: boolean;
+      unallocatedReversePkr?: string;
+      allocationReversals?: Array<{ originalAllocationId: string; amountPkr: string }>;
+    }) => Promise<IpcResult<{ reversal: { id: string; reversalNo: string; reversalAmountPaisa: string; unallocatedReversedPaisa: string }; idempotentReplay: boolean }>>;
+    applyAdvance: (payload: {
+      clientRequestId?: string;
+      customerId: string;
+      sourcePaymentId?: string;
+      targetSaleId: string;
+      amountPkr: string;
+    }) => Promise<IpcResult<{ applications: Array<{ id: string; sourcePaymentId: string; targetSaleId: string; appliedPaisa: string }>; idempotentReplay: boolean }>>;
+    reverseAdvanceApplication: (payload: {
+      clientRequestId?: string;
+      originalApplicationId: string;
+      amountPkr: string;
+      reason: string;
+    }) => Promise<IpcResult<{ reversal: { id: string; reversedPaisa: string }; idempotentReplay: boolean }>>;
+    allocateReturnCredit: (payload: {
+      salesReturnId: string;
+      targetSaleId: string;
+      amountPkr: string;
+    }) => Promise<IpcResult<{ id: string; salesReturnId: string; targetSaleId: string; allocatedPaisa: string }>>;
+    reverseReturnCreditAllocation: (payload: {
+      clientRequestId?: string;
+      originalAllocationId: string;
+      amountPkr: string;
+      reason: string;
+    }) => Promise<IpcResult<{ reversal: { id: string; reversedPaisa: string }; idempotentReplay: boolean }>>;
+    refundAdvance: (payload: {
+      clientRequestId?: string;
+      customerId: string;
+      sourceType: 'PAYMENT' | 'RETURN_CREDIT';
+      sourcePaymentId?: string;
+      sourceReturnId?: string;
+      amountPkr: string;
+      reason: string;
+    }) => Promise<IpcResult<{ refund: { id: string; refundNo: string; amountPaisa: string }; idempotentReplay: boolean }>>;
+    listPayments: (query?: {
+      customerId?: string;
+      limit?: number;
+      cursor?: { receivedAt: string; id: string } | null;
+    }) => Promise<IpcResult<CustomerPaymentPage>>;
+    getPayment: (query: { id: string }) => Promise<IpcResult<CustomerPaymentRecord>>;
+    ledger: (query: {
+      customerId: string;
+      fromDate?: string;
+      toDate?: string;
+      limit?: number;
+      cursor?: { occurredAt: string; id: string } | null;
+    }) => Promise<IpcResult<CustomerLedgerStatement>>;
+    printPaymentReceipt: (payload: {
+      paymentId: string;
+      isReprint?: boolean;
+      paperWidthMm?: 58 | 80;
+      printerName?: string;
+    }) => Promise<IpcResult<PrintReceiptResult>>;
+    printStatement: (payload: {
+      customerId: string;
+      fromDate?: string;
+      toDate?: string;
+      printerName?: string;
+    }) => Promise<IpcResult<PrintReceiptResult>>;
+  };
+  cash: {
+    current: () => Promise<IpcResult<CurrentCashSessionState>>;
+    open: (payload: {
+      openingFloatPkr: string;
+      businessDate?: string;
+      openingNotes?: string | null;
+    }) => Promise<IpcResult<CashSessionRecord>>;
+    recordMovement: (payload: {
+      clientRequestId?: string;
+      direction: 'IN' | 'OUT';
+      amountPkr: string;
+      reason: string;
+    }) => Promise<IpcResult<{ movement: CashMovementRecord; idempotentReplay: boolean }>>;
+    close: (payload: {
+      actualCountedPkr: string;
+      closingNotes?: string | null;
+    }) => Promise<IpcResult<CashSessionRecord>>;
+    list: (query?: {
+      limit?: number;
+      cursor?: { openedAt: string; id: string } | null;
+    }) => Promise<IpcResult<CashSessionPage>>;
+    get: (query: { id: string }) => Promise<IpcResult<CashSessionRecord>>;
+  };
+  expenses: {
+    listCategories: (query?: {
+      includeInactive?: boolean;
+    }) => Promise<IpcResult<ExpenseCategoryRecord[]>>;
+    createCategory: (payload: { name: string }) => Promise<IpcResult<ExpenseCategoryRecord>>;
+    updateCategory: (payload: {
+      id: string;
+      name?: string;
+      isActive?: boolean;
+    }) => Promise<IpcResult<ExpenseCategoryRecord>>;
+    list: (query?: {
+      fromDate?: string;
+      toDate?: string;
+      categoryId?: string;
+      paymentMethod?: SupplierPaymentMethod;
+      status?: 'ACTIVE' | 'VOIDED';
+      search?: string;
+      limit?: number;
+      cursor?: { expenseDate: string; id: string } | null;
+    }) => Promise<IpcResult<ExpenseListResult>>;
+    create: (payload: {
+      clientRequestId?: string;
+      categoryId: string;
+      amountPkr: string;
+      paymentMethod?: SupplierPaymentMethod;
+      expenseDate?: string;
+      paidTo?: string | null;
+      referenceNo?: string | null;
+      description: string;
+    }) => Promise<IpcResult<{ expense: ExpenseRecord; idempotentReplay: boolean }>>;
+    void: (payload: { id: string; reason: string }) => Promise<IpcResult<ExpenseRecord>>;
+  };
+  reports: {
+    profitLoss: (query?: ProfitLossQuery) => Promise<IpcResult<ProfitLossReport>>;
+    dashboard: () => Promise<IpcResult<BusinessDashboardData>>;
+    printProfitLoss: (
+      payload?: ProfitLossQuery & { printerName?: string },
+    ) => Promise<IpcResult<PrintReceiptResult>>;
+    stock: (query?: StockReportQuery) => Promise<IpcResult<StockReportData>>;
+    printStock: (
+      payload?: StockReportQuery & { printerName?: string },
+    ) => Promise<IpcResult<PrintReceiptResult>>;
+  };
+  backups: {
+    list: () => Promise<IpcResult<BackupListResult>>;
+    create: (payload?: { note?: string }) => Promise<IpcResult<BackupItem>>;
+    verify: (payload: { name: string }) => Promise<IpcResult<BackupVerifyResult>>;
+    exportToFolder: (payload: { name: string }) => Promise<IpcResult<BackupExportResult>>;
+    openFolder: () => Promise<IpcResult<{ opened: boolean; path: string; error: string | null }>>;
+    restore: (payload: { name: string; password: string }) => Promise<IpcResult<BackupRestoreResult>>;
+    delete: (payload: { name: string }) => Promise<IpcResult<{ deleted: boolean; name: string }>>;
+  };
+}
+
+export type CashMovementCategory =
+  | 'MANUAL_CASH_IN'
+  | 'MANUAL_CASH_OUT'
+  | 'POS_SALE_CASH'
+  | 'SALES_RETURN_CASH_REFUND'
+  | 'SALES_EXCHANGE_CASH_IN'
+  | 'CUSTOMER_PAYMENT_CASH'
+  | 'CUSTOMER_ADVANCE_REFUND_CASH'
+  | 'SUPPLIER_PAYMENT_CASH'
+  | 'PURCHASE_RETURN_CASH_REFUND'
+  | 'SUPPLIER_ADVANCE_REFUND_CASH';
+
+export interface CashMovementRecord {
+  id: string;
+  cashSessionId: string;
+  direction: 'IN' | 'OUT';
+  category: CashMovementCategory;
+  amountPaisa: string;
+  amountDisplay: string;
+  reason: string;
+  referenceType: string | null;
+  referenceId: string | null;
+  occurredAt: string;
+  actorId: string;
+  actorName: string;
+}
+
+export interface CashSessionRecord {
+  id: string;
+  sessionNo: string;
+  businessDate: string;
+  status: 'OPEN' | 'CLOSED';
+  openingFloatPaisa: string;
+  openingFloatDisplay: string;
+  totalInPaisa: string;
+  totalInDisplay: string;
+  totalOutPaisa: string;
+  totalOutDisplay: string;
+  expectedClosingPaisa: string;
+  expectedClosingDisplay: string;
+  actualCountedPaisa: string | null;
+  actualCountedDisplay: string | null;
+  variancePaisa: string | null;
+  varianceDisplay: string | null;
+  openingNotes: string | null;
+  closingNotes: string | null;
+  openedAt: string;
+  closedAt: string | null;
+  openedByActorId: string;
+  openedByActorName: string;
+  closedByActorId: string | null;
+  closedByActorName: string | null;
+  movementCount: number;
+  breakdown: Array<{
+    category: CashMovementCategory;
+    amountPaisa: string;
+    amountDisplay: string;
+  }>;
+  movements: CashMovementRecord[];
+}
+
+export interface CurrentCashSessionState {
+  openSession: CashSessionRecord | null;
+  lastClosedSession: {
+    id: string;
+    sessionNo: string;
+    businessDate: string;
+    actualCountedPaisa: string;
+    actualCountedDisplay: string;
+    variancePaisa: string;
+    varianceDisplay: string;
+    closedAt: string | null;
+  } | null;
+}
+
+export interface CashSessionPage {
+  items: CashSessionRecord[];
+  nextCursor: { openedAt: string; id: string } | null;
+}
+
+export interface ExpenseCategoryRecord {
+  id: string;
+  name: string;
+  isActive: boolean;
+  expenseCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExpenseRecord {
+  id: string;
+  expenseNo: string;
+  categoryId: string;
+  categoryName: string | null;
+  amountPaisa: string;
+  amountDisplay: string;
+  paymentMethod: SupplierPaymentMethod;
+  status: 'ACTIVE' | 'VOIDED';
+  expenseDate: string;
+  paidTo: string | null;
+  referenceNo: string | null;
+  description: string;
+  voidReason: string | null;
+  voidedAt: string | null;
+  voidedByActorId: string | null;
+  voidedByActorName: string | null;
+  actorId: string;
+  actorName: string;
+  createdAt: string;
+}
+
+export interface ExpenseListResult {
+  summary: {
+    totalActivePaisa: string;
+    totalActiveDisplay: string;
+    cashActivePaisa: string;
+    cashActiveDisplay: string;
+    nonCashActivePaisa: string;
+    nonCashActiveDisplay: string;
+    activeCount: number;
+    voidedCount: number;
+    availableDesigns: Array<{
+    id: string;
+    name: string;
+    designCode: string;
+  }>;
+  byDesign: Array<{
+    designId: string;
+    designName: string;
+    designCode: string;
+    categoryName: string;
+    variantCount: number;
+    totalUnits: number;
+    unknownCostUnits: number;
+    fifoCostValuationPaisa: string;
+    fifoCostValuationDisplay: string;
+    retailValuationPaisa: string;
+    retailValuationDisplay: string;
+  }>;
+  byCategory: Array<{
+      categoryId: string;
+      categoryName: string;
+      totalPaisa: string;
+      totalDisplay: string;
+      count: number;
+    }>;
+  };
+  items: ExpenseRecord[];
+  nextCursor: { expenseDate: string; id: string } | null;
+}
+
+export type ProfitLossPeriodMode =
+  | 'TODAY'
+  | 'YESTERDAY'
+  | 'SINGLE_DATE'
+  | 'THIS_WEEK'
+  | 'PREVIOUS_WEEK'
+  | 'THIS_MONTH'
+  | 'PREVIOUS_MONTH'
+  | 'MONTH'
+  | 'THIS_YEAR'
+  | 'PREVIOUS_YEAR'
+  | 'YEAR'
+  | 'CUSTOM';
+
+export interface ProfitLossQuery {
+  mode?: ProfitLossPeriodMode;
+  date?: string;
+  year?: number;
+  month?: number;
+  fromDate?: string;
+  toDate?: string;
+}
+
+export interface PnlMetricsSnapshot {
+  saleCount: number;
+  returnCount: number;
+  exchangeCount: number;
+  expenseCount: number;
+  posSalesRevenuePaisa: string;
+  posSalesRevenueDisplay: string;
+  exchangeReplacementRevenuePaisa: string;
+  exchangeReplacementRevenueDisplay: string;
+  grossEligibleRevenuePaisa: string;
+  grossEligibleRevenueDisplay: string;
+  salesReturnsPaisa: string;
+  salesReturnsDisplay: string;
+  netRevenuePaisa: string;
+  netRevenueDisplay: string;
+  totalDiscountsGivenPaisa: string;
+  totalDiscountsGivenDisplay: string;
+  posSalesKnownCogsPaisa: string;
+  posSalesKnownCogsDisplay: string;
+  exchangeReplacementKnownCogsPaisa: string;
+  exchangeReplacementKnownCogsDisplay: string;
+  saleableReturnedKnownCogsPaisa: string;
+  saleableReturnedKnownCogsDisplay: string;
+  netKnownCogsPaisa: string;
+  netKnownCogsDisplay: string;
+  unknownCostUnitsSold: number;
+  unknownCostUnitsExchangeIssued: number;
+  unknownCostUnitsSaleableReturned: number;
+  hasUnknownCostExclusion: boolean;
+  damagedReturnedCostPaisa: string;
+  damagedReturnedCostDisplay: string;
+  damagedReturnedUnknownUnits: number;
+  damagedWriteOffMemoPaisa: string;
+  damagedWriteOffMemoDisplay: string;
+  grossProfitPaisa: string;
+  grossProfitDisplay: string;
+  grossMarginPct: string | null;
+  operatingExpensesPaisa: string;
+  operatingExpensesDisplay: string;
+  expensesByCategory: Array<{
+    categoryId: string;
+    categoryName: string;
+    totalPaisa: string;
+    totalDisplay: string;
+    count: number;
+  }>;
+  expensesByMethod: Array<{
+    method: SupplierPaymentMethod;
+    totalPaisa: string;
+    totalDisplay: string;
+    count: number;
+  }>;
+  netProfitPaisa: string;
+  netProfitDisplay: string;
+}
+
+export interface MonthlyBreakdownRow {
+  year: number;
+  month: number;
+  monthName: string;
+  startDate: string;
+  endDate: string;
+  grossSalesPaisa: string;
+  grossSalesDisplay: string;
+  salesReturnsPaisa: string;
+  salesReturnsDisplay: string;
+  netRevenuePaisa: string;
+  netRevenueDisplay: string;
+  netKnownCogsPaisa: string;
+  netKnownCogsDisplay: string;
+  grossProfitPaisa: string;
+  grossProfitDisplay: string;
+  operatingExpensesPaisa: string;
+  operatingExpensesDisplay: string;
+  netProfitPaisa: string;
+  netProfitDisplay: string;
+  saleCount: number;
+  returnCount: number;
+  expenseCount: number;
+  hasUnknownCostExclusion: boolean;
+}
+
+export interface ProfitLossReport extends PnlMetricsSnapshot {
+  period: {
+    mode: ProfitLossPeriodMode;
+    label: string;
+    timeZone: string;
+    startDate: string;
+    endDate: string;
+    startUtc: string;
+    nextStartUtc: string;
+    year: number | null;
+  };
+  monthlyBreakdown: MonthlyBreakdownRow[] | null;
+  generatedAt: string;
+}
+
+export interface BusinessDashboardData {
+  timeZone: string;
+  businessDate: string;
+  monthLabel: string;
+  today: PnlMetricsSnapshot & {
+    customerCashReceivedPaisa: string;
+    customerCashReceivedDisplay: string;
+    posCashCollectedPaisa: string;
+    posCashCollectedDisplay: string;
+    udhaarCashCollectedPaisa: string;
+    udhaarCashCollectedDisplay: string;
+    exchangeCashCollectedPaisa: string;
+    exchangeCashCollectedDisplay: string;
+  };
+  month: PnlMetricsSnapshot;
+  cashDrawer: {
+    status: 'OPEN' | 'CLOSED';
+    sessionNo: string | null;
+    openingFloatPaisa: string | null;
+    openingFloatDisplay: string | null;
+    totalCashInPaisa: string;
+    totalCashInDisplay: string;
+    totalCashOutPaisa: string;
+    totalCashOutDisplay: string;
+    expectedBalancePaisa: string | null;
+    expectedBalanceDisplay: string | null;
+    breakdown: Array<{
+      category: CashMovementCategory;
+      amountPaisa: string;
+      amountDisplay: string;
+    }>;
+  };
+  accounts: {
+    customerOutstandingUdhaarPaisa: string;
+    customerOutstandingUdhaarDisplay: string;
+    customersWithPendingCount: number;
+    supplierPayableBalancePaisa: string;
+    supplierPayableBalanceDisplay: string;
+    suppliersWithPayableCount: number;
+  };
+  inventory: {
+    totalStockUnits: number;
+    activeVariantCount: number;
+    lowStockVariantCount: number;
+    outOfStockVariantCount: number;
+    quarantinedDamagedUnits: number;
+  };
+  generatedAt: string;
+}
+
+export interface StockReportQuery {
+  designId?: string;
+  categoryId?: string;
+  search?: string;
+  deadStockDays?: number;
+}
+
+export interface StockReportData {
+  timeZone: string;
+  deadStockDays: number;
+  globalLowStockThreshold: number;
+  generatedAt: string;
+  summary: {
+    activeVariantCount: number;
+    totalStockUnits: number;
+    totalKnownCostUnits: number;
+    totalUnknownCostUnits: number;
+    fifoCostValuationPaisa: string;
+    fifoCostValuationDisplay: string;
+    retailValuationPaisa: string;
+    retailValuationDisplay: string;
+    lowStockCount: number;
+    outOfStockCount: number;
+    deadStockVariantCount: number;
+    deadStockUnits: number;
+    deadStockFifoValuePaisa: string;
+    deadStockFifoValueDisplay: string;
+    quarantinedDamagedUnits: number;
+    quarantinedDamagedCostPaisa: string;
+    quarantinedDamagedCostDisplay: string;
+  };
+  availableDesigns: Array<{
+    id: string;
+    name: string;
+    designCode: string;
+  }>;
+  byDesign: Array<{
+    designId: string;
+    designName: string;
+    designCode: string;
+    categoryName: string;
+    variantCount: number;
+    totalUnits: number;
+    unknownCostUnits: number;
+    fifoCostValuationPaisa: string;
+    fifoCostValuationDisplay: string;
+    retailValuationPaisa: string;
+    retailValuationDisplay: string;
+  }>;
+  byCategory: Array<{
+    categoryId: string;
+    categoryName: string;
+    variantCount: number;
+    totalUnits: number;
+    unknownCostUnits: number;
+    fifoCostValuationPaisa: string;
+    fifoCostValuationDisplay: string;
+    retailValuationPaisa: string;
+    retailValuationDisplay: string;
+  }>;
+  valuationRows: Array<{
+    variantId: string;
+    sku: string;
+    designName: string;
+    designCode: string;
+    categoryName: string;
+    sizeName: string;
+    colorName: string;
+    sellingPricePaisa: string;
+    sellingPriceDisplay: string;
+    totalUnits: number;
+    knownCostUnits: number;
+    unknownCostUnits: number;
+    fifoCostValuationPaisa: string;
+    fifoCostValuationDisplay: string;
+    retailValuationPaisa: string;
+    retailValuationDisplay: string;
+    lowStockThreshold: number;
+    status: 'OUT_OF_STOCK' | 'LOW_STOCK' | 'HEALTHY';
+    lastSoldAt: string | null;
+  }>;
+  unknownCostBatches: Array<{
+    batchId: string;
+    variantId: string;
+    sku: string;
+    designName: string;
+    categoryName: string;
+    sizeName: string;
+    colorName: string;
+    sourceType: string;
+    sourceRef: string | null;
+    receivedQty: number;
+    remainingQty: number;
+    receivedAt: string;
+  }>;
+  lowStockItems: Array<{
+    variantId: string;
+    sku: string;
+    designName: string;
+    categoryName: string;
+    sizeName: string;
+    colorName: string;
+    remainingQty: number;
+    threshold: number;
+    severity: 'OUT_OF_STOCK' | 'LOW_STOCK';
+    sellingPriceDisplay: string;
+  }>;
+  deadStockItems: Array<{
+    variantId: string;
+    sku: string;
+    designName: string;
+    categoryName: string;
+    sizeName: string;
+    colorName: string;
+    remainingQty: number;
+    unknownCostUnits: number;
+    fifoCostValuationPaisa: string;
+    fifoCostValuationDisplay: string;
+    retailValuationDisplay: string;
+    lastSoldAt: string | null;
+    oldestBatchReceivedAt: string;
+    daysIdle: number;
+  }>;
+}
+
+export interface BackupItem {
+  name: string;
+  kind: 'WORKSPACE_BUNDLE' | 'SQLITE_FILE';
+  createdAt: string;
+  sizeBytes: number;
+  appVersion: string | null;
+  imageCount: number;
+  dbSha256: string | null;
+}
+
+export interface BackupListResult {
+  backupsDir: string;
+  currentDbSizeBytes: number;
+  items: BackupItem[];
+}
+
+export interface BackupVerifyResult {
+  name: string;
+  kind: 'WORKSPACE_BUNDLE' | 'SQLITE_FILE';
+  valid: boolean;
+  message: string;
+  verifiedAt: string;
+  imageCount?: number;
+  dbSha256?: string;
+}
+
+export interface BackupExportResult {
+  cancelled: boolean;
+  name: string;
+  kind?: 'WORKSPACE_BUNDLE' | 'SQLITE_FILE';
+  exportedPath: string | null;
+}
+
+export interface BackupRestoreResult {
+  restored: boolean;
+  name: string;
+  kind: 'WORKSPACE_BUNDLE' | 'SQLITE_FILE';
+  requiresRelogin: boolean;
 }
 
 declare global {

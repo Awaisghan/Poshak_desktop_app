@@ -1,19 +1,34 @@
 const { z } = require('zod');
 const { AppError } = require('../utils/errors.cjs');
+const { formatPaisaToPkr } = require('../utils/currency.cjs');
 const { recordAudit } = require('./audit.service.cjs');
 const { requireActor, runStockTxWithRetry } = require('./inventory.service.cjs');
+const {
+  allocateSequenceNumber,
+  computeSupplierSnapshotInTx,
+} = require('./supplier-payables.service.cjs');
 
 function isDuplicateSupplierError(err) {
   if (!err || typeof err !== 'object' || err.code !== 'P2002') {
     return false;
   }
   const msg = String(err.meta?.driverAdapterError?.cause?.originalMessage ?? err.message ?? '');
-  return msg.includes('Supplier_name_lower_unique') || msg.toLowerCase().includes('supplier');
+  return (
+    msg.includes('Supplier_name_lower_unique') ||
+    msg.includes('Supplier_supplierCode_key') ||
+    msg.toLowerCase().includes('supplier')
+  );
 }
 
-function serializeSupplier(row) {
+function serializeSupplier(row, snap = null) {
+  const totalInvoiceDuePaisa = snap?.totalInvoiceDuePaisa ?? 0n;
+  const availableAdvancePaisa = snap?.totalAvailableAdvancePaisa ?? 0n;
+  const availableReturnCreditPaisa = snap?.totalAvailableReturnCreditPaisa ?? 0n;
+  const netPayablePaisa = snap?.computedNetPayablePaisa ?? 0n;
+
   return {
     id: row.id,
+    supplierCode: row.supplierCode ?? null,
     name: row.name,
     phone: row.phone ?? null,
     email: row.email ?? null,
@@ -21,6 +36,14 @@ function serializeSupplier(row) {
     notes: row.notes ?? null,
     isActive: row.isActive,
     invoiceCount: row._count?.purchaseInvoices ?? 0,
+    totalInvoiceDuePaisa: totalInvoiceDuePaisa.toString(),
+    totalInvoiceDueDisplay: formatPaisaToPkr(totalInvoiceDuePaisa),
+    availableAdvancePaisa: availableAdvancePaisa.toString(),
+    availableAdvanceDisplay: formatPaisaToPkr(availableAdvancePaisa),
+    availableReturnCreditPaisa: availableReturnCreditPaisa.toString(),
+    availableReturnCreditDisplay: formatPaisaToPkr(availableReturnCreditPaisa),
+    netPayablePaisa: netPayablePaisa.toString(),
+    netPayableDisplay: formatPaisaToPkr(netPayablePaisa),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -37,6 +60,7 @@ const listSuppliersSchema = z.object({
     .optional(),
   search: z.string().trim().max(120).optional(),
   includeInactive: z.boolean().optional().default(false),
+  onlyWithPendingBalance: z.boolean().optional().default(false),
 });
 
 async function listSuppliers(prisma, input = {}) {
@@ -50,6 +74,7 @@ async function listSuppliers(prisma, input = {}) {
           OR: [
             { name: { contains: parsed.search } },
             { phone: { contains: parsed.search } },
+            { supplierCode: { contains: parsed.search } },
           ],
         }
       : {}),
@@ -69,12 +94,23 @@ async function listSuppliers(prisma, input = {}) {
       _count: { select: { purchaseInvoices: true } },
     },
     orderBy: [{ name: 'asc' }, { id: 'asc' }],
-    take: limit + 1,
+    take: parsed.onlyWithPendingBalance ? limit * 4 + 1 : limit + 1,
   });
 
-  const hasMore = rows.length > limit;
-  const pageRows = hasMore ? rows.slice(0, limit) : rows;
-  const items = pageRows.map(serializeSupplier);
+  const enriched = [];
+  for (const row of rows) {
+    const snap = await computeSupplierSnapshotInTx(prisma, row.id);
+    if (parsed.onlyWithPendingBalance && snap.computedNetPayablePaisa <= 0n) {
+      continue;
+    }
+    enriched.push(serializeSupplier(row, snap));
+    if (enriched.length > limit) {
+      break;
+    }
+  }
+
+  const hasMore = enriched.length > limit;
+  const items = hasMore ? enriched.slice(0, limit) : enriched;
   const last = items[items.length - 1];
 
   return {
@@ -113,17 +149,62 @@ async function getSupplier(prisma, input) {
     throw new AppError('NOT_FOUND', 'Supplier was not found.');
   }
 
-  return {
-    ...serializeSupplier(row),
-    recentInvoices: row.purchaseInvoices.map((inv) => ({
+  const snap = await computeSupplierSnapshotInTx(prisma, row.id);
+
+  const unpaidInvoices = Array.from(snap.invoiceSummaries.values())
+    .filter((inv) => inv.remainingDuePaisa > 0n)
+    .map((inv) => ({
       id: inv.id,
-      invoiceNo: inv.invoiceNo ?? null,
-      supplierInvoiceNo: inv.supplierInvoiceNo ?? null,
-      invoiceDate: inv.invoiceDate.toISOString(),
-      status: inv.status,
+      invoiceNo: inv.invoiceNo,
+      supplierInvoiceNo: inv.supplierInvoiceNo,
+      invoiceDate: inv.invoiceDate,
       grandTotalPaisa: inv.grandTotalPaisa.toString(),
-      createdAt: inv.createdAt.toISOString(),
-    })),
+      grandTotalDisplay: formatPaisaToPkr(inv.grandTotalPaisa),
+      totalSettledPaisa: inv.totalSettledPaisa.toString(),
+      remainingDuePaisa: inv.remainingDuePaisa.toString(),
+      remainingDueDisplay: formatPaisaToPkr(inv.remainingDuePaisa),
+    }));
+
+  const availableAdvances = Array.from(snap.paymentSummaries.values())
+    .filter((p) => p.availableAdvancePaisa > 0n)
+    .map((p) => ({
+      paymentId: p.id,
+      paymentNo: p.paymentNo,
+      method: p.method,
+      paidAt: p.paidAt,
+      availableAdvancePaisa: p.availableAdvancePaisa.toString(),
+      availableAdvanceDisplay: formatPaisaToPkr(p.availableAdvancePaisa),
+    }));
+
+  const availableReturnCredits = Array.from(snap.returnSummaries.values())
+    .filter((r) => r.availableCreditPaisa > 0n)
+    .map((r) => ({
+      purchaseReturnId: r.id,
+      returnNo: r.returnNo,
+      originalPurchaseInvoiceId: r.originalPurchaseInvoiceId,
+      returnedAt: r.returnedAt,
+      availableCreditPaisa: r.availableCreditPaisa.toString(),
+      availableCreditDisplay: formatPaisaToPkr(r.availableCreditPaisa),
+    }));
+
+  return {
+    ...serializeSupplier(row, snap),
+    unpaidInvoices,
+    availableAdvances,
+    availableReturnCredits,
+    recentInvoices: row.purchaseInvoices.map((inv) => {
+      const invSnap = snap.invoiceSummaries.get(inv.id);
+      return {
+        id: inv.id,
+        invoiceNo: inv.invoiceNo ?? null,
+        supplierInvoiceNo: inv.supplierInvoiceNo ?? null,
+        invoiceDate: inv.invoiceDate.toISOString(),
+        status: inv.status,
+        grandTotalPaisa: inv.grandTotalPaisa.toString(),
+        remainingDuePaisa: (invSnap?.remainingDuePaisa ?? 0n).toString(),
+        createdAt: inv.createdAt.toISOString(),
+      };
+    }),
   };
 }
 
@@ -150,8 +231,10 @@ async function createSupplier(prisma, input, actor) {
   return runStockTxWithRetry(async () => {
     try {
       return await prisma.$transaction(async (tx) => {
+        const supplierCode = await allocateSequenceNumber(tx, 'SUPPLIER_CODE', 'SUP');
         const created = await tx.supplier.create({
           data: {
+            supplierCode,
             name: parsed.name,
             phone: parsed.phone?.trim() || null,
             email: parsed.email?.trim() || null,
@@ -248,9 +331,23 @@ async function updateSupplier(prisma, input, actor) {
   });
 }
 
+async function archiveSupplier(prisma, input, actor) {
+  const validActor = requireActor(actor);
+  const parsed = getSupplierSchema.parse(input);
+  return updateSupplier(prisma, { id: parsed.id, isActive: false }, validActor);
+}
+
+async function restoreSupplier(prisma, input, actor) {
+  const validActor = requireActor(actor);
+  const parsed = getSupplierSchema.parse(input);
+  return updateSupplier(prisma, { id: parsed.id, isActive: true }, validActor);
+}
+
 module.exports = {
   listSuppliers,
   getSupplier,
   createSupplier,
   updateSupplier,
+  archiveSupplier,
+  restoreSupplier,
 };

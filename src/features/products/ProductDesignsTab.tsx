@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Image as ImageIcon, Plus, Search, Trash2 } from 'lucide-react';
+import { Image as ImageIcon, Plus, Search, Trash2, X } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
 import { Card } from '../../components/ui/Card';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
@@ -42,6 +42,10 @@ export function ProductDesignsTab() {
 
   const [archiveTarget, setArchiveTarget] = useState<ProductDesignItem | null>(null);
   const [archiving, setArchiving] = useState(false);
+
+  // Thumbnail cache & full-size click-to-zoom lightbox (UI-only)
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [lightbox, setLightbox] = useState<{ name: string; code: string; src: string } | null>(null);
 
   const fetchInitial = useCallback(async (searchTerm: string) => {
     if (!window.poshak?.designs || !window.poshak?.catalog) {
@@ -101,6 +105,43 @@ export function ProductDesignsTab() {
       cancelled = true;
     };
   }, [fetchInitial]);
+
+  useEffect(() => {
+    if (!window.poshak?.designs) return;
+    const missing = items.filter((item) => item.imagePath && !thumbs[item.imagePath]);
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    Promise.all(
+      missing.map(async (item) => {
+        const imgPath = item.imagePath!;
+        const res = await window.poshak!.designs.getImage(imgPath);
+        return res.ok && res.data ? ([imgPath, res.data] as const) : null;
+      }),
+    ).then((entries) => {
+      if (cancelled) return;
+      const updates: Record<string, string> = {};
+      for (const entry of entries) {
+        if (entry) updates[entry[0]] = entry[1];
+      }
+      if (Object.keys(updates).length > 0) {
+        setThumbs((prev) => ({ ...prev, ...updates }));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [items, thumbs]);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightbox(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightbox]);
 
   const handleLoadMore = async () => {
     if (!window.poshak?.designs || !nextCursor) return;
@@ -250,11 +291,50 @@ export function ProductDesignsTab() {
     {
       key: 'image',
       header: 'Photo',
-      render: (r) => (
-        <Badge variant={r.imagePath ? 'accent' : 'neutral'}>
-          <ImageIcon size={12} /> {r.imagePath ? 'Attached' : 'None'}
-        </Badge>
-      ),
+      render: (r) => {
+        if (!r.imagePath) {
+          return (
+            <Badge variant="neutral">
+              <ImageIcon size={12} /> None
+            </Badge>
+          );
+        }
+        const src = thumbs[r.imagePath];
+        if (!src) {
+          return (
+            <Badge variant="accent">
+              <ImageIcon size={12} /> Loading...
+            </Badge>
+          );
+        }
+        return (
+          <button
+            type="button"
+            title="Click to view full photo"
+            onClick={() => setLightbox({ name: r.name, code: r.designCode, src })}
+            style={{
+              padding: 0,
+              border: '1.5px solid var(--border-strong)',
+              borderRadius: 7,
+              overflow: 'hidden',
+              width: 42,
+              height: 42,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: '#f8fafc',
+              cursor: 'zoom-in',
+              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.1)',
+            }}
+          >
+            <img
+              src={src}
+              alt={r.name}
+              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+            />
+          </button>
+        );
+      },
     },
     {
       key: 'status',
@@ -477,6 +557,72 @@ export function ProductDesignsTab() {
         onCancel={() => setArchiveTarget(null)}
         onConfirm={() => void handleConfirmArchive()}
       />
+
+      {lightbox && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${lightbox.name} photo preview`}
+          onClick={() => setLightbox(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.78)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 100,
+            padding: 24,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: '#ffffff',
+              borderRadius: 14,
+              padding: 16,
+              maxWidth: '88vw',
+              maxHeight: '88vh',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              boxShadow: '0 24px 64px rgba(0, 0, 0, 0.45)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+              <div>
+                <strong style={{ fontSize: 15, color: '#0a2b63' }}>{lightbox.name}</strong>{' '}
+                <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  ({lightbox.code})
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: '4px 8px' }}
+                onClick={() => setLightbox(null)}
+                aria-label="Close photo preview"
+              >
+                <X size={15} /> Close
+              </button>
+            </div>
+            <div style={{ overflow: 'auto', display: 'flex', justifyContent: 'center' }}>
+              <img
+                src={lightbox.src}
+                alt={lightbox.name}
+                style={{
+                  maxWidth: '82vw',
+                  maxHeight: '76vh',
+                  objectFit: 'contain',
+                  borderRadius: 8,
+                  display: 'block',
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

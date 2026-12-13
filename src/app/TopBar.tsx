@@ -10,9 +10,13 @@ interface TopBarProps {
 }
 
 export function TopBar({ title, version, offlineReady, userEmail, onLogout }: TopBarProps) {
+  const initial = userEmail ? userEmail.trim().charAt(0).toUpperCase() : 'O';
+
   return (
     <header className="topbar">
-      <h1 className="topbar-title">{title}</h1>
+      <div className="topbar-left">
+        <h1 className="topbar-title">{title}</h1>
+      </div>
       <div className="topbar-meta">
         <Badge variant={offlineReady ? 'success' : 'warning'}>
           <HardDrive size={12} />
@@ -22,8 +26,15 @@ export function TopBar({ title, version, offlineReady, userEmail, onLogout }: To
           <ShieldCheck size={12} />
           {version ? `v${version}` : 'v0.1.0'}
         </Badge>
-        {userEmail && <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{userEmail}</span>}
-        <button type="button" className="btn" onClick={onLogout} style={{ padding: '4px 10px' }}>
+        {userEmail && (
+          <span className="topbar-user-pill">
+            <span className="topbar-user-avatar" aria-hidden="true">
+              {initial}
+            </span>
+            <span>{userEmail}</span>
+          </span>
+        )}
+        <button type="button" className="btn topbar-logout-btn" onClick={onLogout}>
           <LogOut size={13} />
           Logout
         </button>

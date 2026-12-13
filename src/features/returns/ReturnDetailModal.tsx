@@ -142,8 +142,28 @@ export function ReturnDetailModal({ open, salesReturn, onClose }: ReturnDetailMo
           <div>Return Value: <strong>{salesReturn.totalReturnValueDisplay}</strong></div>
           <div>Replacement Value: <strong>{salesReturn.totalReplacementValueDisplay}</strong></div>
           <div>Settlement: <strong>{salesReturn.settlementType}</strong></div>
+          {salesReturn.customerName && (
+            <div>Customer: <strong>{salesReturn.customerName} ({salesReturn.customerCode})</strong></div>
+          )}
           {salesReturn.settlementType === 'CASH_REFUND' && (
             <div>Cash Refunded: <strong>{salesReturn.cashRefundDisplay}</strong></div>
+          )}
+          {salesReturn.settlementType === 'CUSTOMER_CREDIT' && (
+            <div>Account Credit: <strong>{salesReturn.customerCreditDisplay}</strong></div>
+          )}
+          {salesReturn.settlementType === 'MIXED_CREDIT_AND_CASH_REFUND' && (
+            <>
+              <div>Account Credit: <strong>{salesReturn.customerCreditDisplay}</strong></div>
+              <div>Cash Refunded: <strong>{salesReturn.cashRefundDisplay}</strong></div>
+            </>
+          )}
+          {salesReturn.creditAllocations && salesReturn.creditAllocations.length > 0 && (
+            <div style={{ gridColumn: '1 / -1', fontSize: 11, color: 'var(--text-muted)' }}>
+              Credit Applied:{' '}
+              {salesReturn.creditAllocations
+                .map((ca) => `${ca.targetInvoiceNo || ca.targetSaleId}: ${ca.allocatedDisplay}`)
+                .join(', ')}
+            </div>
           )}
           {salesReturn.settlementType === 'CASH_ADDITIONAL_PAYMENT' && (
             <>

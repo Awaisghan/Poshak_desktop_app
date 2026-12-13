@@ -5,13 +5,18 @@ import { Card } from '../../components/ui/Card';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { DataTable, type ColumnDef } from '../../components/ui/DataTable';
 import { Modal } from '../../components/ui/Modal';
-import type { SupplierDetail, SupplierItem } from '../../types/ipc';
+import type { SupplierItem, SupplierPayablesSummary } from '../../types/ipc';
+import { SupplierDetailView } from './SupplierDetailView';
 
 export function SuppliersView() {
+  const [selectedSupplierId, setSelectedSupplierId] = useState<string | null>(null);
   const [items, setItems] = useState<SupplierItem[]>([]);
   const [nextCursor, setNextCursor] = useState<{ name: string; id: string } | null>(null);
+  const [summary, setSummary] = useState<SupplierPayablesSummary | null>(null);
+
   const [search, setSearch] = useState('');
   const [includeInactive, setIncludeInactive] = useState(true);
+  const [onlyPending, setOnlyPending] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,56 +33,61 @@ export function SuppliersView() {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Detail modal
-  const [detail, setDetail] = useState<SupplierDetail | null>(null);
-
   // Archive / Restore dialog
   const [archiveTarget, setArchiveTarget] = useState<SupplierItem | null>(null);
   const [archiving, setArchiving] = useState(false);
 
   const reload = useCallback(
-    async (opts?: { searchTerm?: string; showInactive?: boolean }) => {
-      if (!window.poshak) return;
+    async (opts?: { searchTerm?: string; showInactive?: boolean; pendingOnly?: boolean }) => {
+      if (!window.poshak?.suppliers) return;
       setLoading(true);
       setError(null);
       try {
-        const res = await window.poshak.suppliers.list({
-          limit: 25,
-          search: (opts?.searchTerm ?? search).trim() || undefined,
-          includeInactive: opts?.showInactive ?? includeInactive,
-        });
-        if (!res.ok) {
-          setError(res.error.message);
+        const [listRes, sumRes] = await Promise.all([
+          window.poshak.suppliers.list({
+            limit: 25,
+            search: (opts?.searchTerm ?? search).trim() || undefined,
+            includeInactive: opts?.showInactive ?? includeInactive,
+            onlyWithPendingBalance: opts?.pendingOnly ?? onlyPending,
+          }),
+          window.poshak.suppliers.summary(),
+        ]);
+
+        if (!listRes.ok) {
+          setError(listRes.error.message);
           return;
         }
-        setItems(res.data.items);
-        setNextCursor(res.data.nextCursor);
+        setItems(listRes.data.items);
+        setNextCursor(listRes.data.nextCursor);
+        if (sumRes.ok) setSummary(sumRes.data);
       } finally {
         setLoading(false);
       }
     },
-    [search, includeInactive],
+    [search, includeInactive, onlyPending],
   );
 
   useEffect(() => {
-    let cancelled = false;
-    window.poshak?.suppliers.list({ limit: 25, includeInactive: true }).then((res) => {
-      if (cancelled) return;
-      setLoading(false);
-      if (!res.ok) {
-        setError(res.error.message);
-        return;
-      }
-      setItems(res.data.items);
-      setNextCursor(res.data.nextCursor);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    const t = setTimeout(() => {
+      void reload();
+    }, 0);
+    return () => clearTimeout(t);
+  }, [reload]);
+
+  if (selectedSupplierId) {
+    return (
+      <SupplierDetailView
+        supplierId={selectedSupplierId}
+        onBack={() => {
+          setSelectedSupplierId(null);
+          void reload();
+        }}
+      />
+    );
+  }
 
   const handleLoadMore = async () => {
-    if (!window.poshak || !nextCursor || loadingMore) return;
+    if (!window.poshak?.suppliers || !nextCursor || loadingMore) return;
     setLoadingMore(true);
     try {
       const res = await window.poshak.suppliers.list({
@@ -85,6 +95,7 @@ export function SuppliersView() {
         cursor: nextCursor,
         search: search.trim() || undefined,
         includeInactive,
+        onlyWithPendingBalance: onlyPending,
       });
       if (res.ok) {
         setItems((prev) => [...prev, ...res.data.items]);
@@ -117,19 +128,9 @@ export function SuppliersView() {
     setFormOpen(true);
   };
 
-  const openDetail = async (id: string) => {
-    if (!window.poshak) return;
-    const res = await window.poshak.suppliers.get({ id });
-    if (!res.ok) {
-      setError(res.error.message);
-      return;
-    }
-    setDetail(res.data);
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!window.poshak) return;
+    if (!window.poshak?.suppliers || saving) return;
     setFormError(null);
     if (!name.trim()) {
       setFormError('Supplier name is required.');
@@ -161,7 +162,11 @@ export function SuppliersView() {
       }
 
       setFormOpen(false);
-      setBanner(editing ? `Updated supplier "${res.data.name}".` : `Created supplier "${res.data.name}".`);
+      setBanner(
+        editing
+          ? `Updated supplier "${res.data.name}".`
+          : `Created supplier "${res.data.name}" (${res.data.supplierCode ?? ''}).`,
+      );
       await reload();
     } finally {
       setSaving(false);
@@ -169,14 +174,13 @@ export function SuppliersView() {
   };
 
   const handleConfirmArchive = async () => {
-    if (!window.poshak || !archiveTarget) return;
+    if (!window.poshak?.suppliers || !archiveTarget || archiving) return;
     setArchiving(true);
     setError(null);
     try {
-      const res = await window.poshak.suppliers.update({
-        id: archiveTarget.id,
-        isActive: !archiveTarget.isActive,
-      });
+      const res = archiveTarget.isActive
+        ? await window.poshak.suppliers.archive({ id: archiveTarget.id })
+        : await window.poshak.suppliers.restore({ id: archiveTarget.id });
       if (!res.ok) {
         setError(res.error.message);
         return;
@@ -195,11 +199,30 @@ export function SuppliersView() {
 
   const columns: ColumnDef<SupplierItem>[] = [
     {
+      key: 'code',
+      header: 'Code',
+      render: (r) => <code style={{ fontSize: 12 }}>{r.supplierCode || '—'}</code>,
+    },
+    {
       key: 'name',
       header: 'Supplier',
       render: (r) => (
         <div>
-          <div style={{ fontWeight: 600 }}>{r.name}</div>
+          <button
+            type="button"
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              fontWeight: 600,
+              cursor: 'pointer',
+              color: 'var(--text-primary)',
+              textAlign: 'left',
+            }}
+            onClick={() => setSelectedSupplierId(r.id)}
+          >
+            {r.name}
+          </button>
           {r.address && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{r.address}</div>}
         </div>
       ),
@@ -216,8 +239,36 @@ export function SuppliersView() {
     },
     {
       key: 'invoices',
-      header: 'Purchase Invoices',
+      header: 'Invoices',
       render: (r) => <Badge variant="neutral">{r.invoiceCount}</Badge>,
+    },
+    {
+      key: 'due',
+      header: 'Invoice Due',
+      render: (r) => <span>{r.totalInvoiceDueDisplay}</span>,
+    },
+    {
+      key: 'credits',
+      header: 'Advance / Credit',
+      render: (r) => (
+        <div style={{ fontSize: 11 }}>
+          <div>Adv: {r.availableAdvanceDisplay}</div>
+          <div>Ret Cr: {r.availableReturnCreditDisplay}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'net',
+      header: 'Net Payable',
+      render: (r) => (
+        <strong
+          style={{
+            color: BigInt(r.netPayablePaisa || '0') > 0n ? 'var(--danger)' : 'var(--success)',
+          }}
+        >
+          {r.netPayableDisplay}
+        </strong>
+      ),
     },
     {
       key: 'status',
@@ -235,12 +286,12 @@ export function SuppliersView() {
         <div style={{ display: 'flex', gap: 6 }}>
           <button
             type="button"
-            className="btn"
+            className="btn btn-primary"
             style={{ padding: '3px 8px', fontSize: 12 }}
-            onClick={() => void openDetail(r.id)}
+            onClick={() => setSelectedSupplierId(r.id)}
           >
             <Eye size={13} />
-            View
+            Account
           </button>
           <button
             type="button"
@@ -264,10 +315,46 @@ export function SuppliersView() {
   ];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* Payables Summary Banner */}
+      {summary && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 10 }}>
+          <Card title="Total Net Payable">
+            <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--danger)' }}>
+              {summary.totalNetPayableDisplay}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {summary.suppliersWithPayableCount} supplier(s) with pending payable
+            </div>
+          </Card>
+          <Card title="Confirmed Invoice Dues">
+            <div style={{ fontSize: 20, fontWeight: 700 }}>{summary.totalInvoiceDueDisplay}</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {summary.activeSupplierCount} active / {summary.totalSuppliers} total suppliers
+            </div>
+          </Card>
+          <Card title="Supplier Advances">
+            <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--accent)' }}>
+              {summary.totalAvailableAdvanceDisplay}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              Unallocated supplier advance balances
+            </div>
+          </Card>
+          <Card title="Supplier Return Credits">
+            <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--success)' }}>
+              {summary.totalAvailableReturnCreditDisplay}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              Unallocated purchase return credits
+            </div>
+          </Card>
+        </div>
+      )}
+
       <Card
-        title="Suppliers"
-        subtitle="Manage suit wholesalers and suppliers. Historical purchase invoices are preserved."
+        title="Suppliers & Payables Accounts"
+        subtitle="Manage wholesale suppliers, payable balances, payments, advances, purchase returns, and supplier ledgers."
         actions={
           <button type="button" className="btn btn-primary" onClick={openCreate}>
             <Plus size={15} />
@@ -300,7 +387,7 @@ export function SuppliersView() {
               <input
                 className="input"
                 style={{ paddingLeft: 30 }}
-                placeholder="Search suppliers by name or phone..."
+                placeholder="Search by supplier name, SUP code, or phone..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -310,7 +397,20 @@ export function SuppliersView() {
             </button>
           </form>
 
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+            <input
+              type="checkbox"
+              checked={onlyPending}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setOnlyPending(next);
+                void reload({ pendingOnly: next });
+              }}
+            />
+            Pending Payable Only
+          </label>
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
             <input
               type="checkbox"
               checked={includeInactive}
@@ -320,7 +420,7 @@ export function SuppliersView() {
                 void reload({ showInactive: next });
               }}
             />
-            Show Archived
+            Include Archived
           </label>
         </div>
 
@@ -345,28 +445,27 @@ export function SuppliersView() {
         )}
       </Card>
 
+      {/* Create / Edit Modal */}
       <Modal
         open={formOpen}
         title={editing ? `Edit Supplier — ${editing.name}` : 'Add Supplier'}
         onClose={() => setFormOpen(false)}
       >
-        <form onSubmit={(e) => void handleSubmit(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <form onSubmit={(e) => void handleSubmit(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {formError && <div className="alert alert-error">{formError}</div>}
-
           <div>
-            <label className="field-label">Supplier Name *</label>
+            <label className="label">Supplier Name *</label>
             <input
               className="input"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g., Al-Karam Wholesale"
+              placeholder="e.g. Al-Karam Wholesale"
               required
             />
           </div>
-
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <div>
-              <label className="field-label">Phone</label>
+              <label className="label">Phone</label>
               <input
                 className="input"
                 value={phone}
@@ -375,40 +474,37 @@ export function SuppliersView() {
               />
             </div>
             <div>
-              <label className="field-label">Email</label>
+              <label className="label">Email</label>
               <input
-                type="email"
                 className="input"
+                type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="billing@supplier.pk"
               />
             </div>
           </div>
-
           <div>
-            <label className="field-label">Address</label>
+            <label className="label">Address</label>
             <input
               className="input"
               value={address}
               onChange={(e) => setAddress(e.target.value)}
-              placeholder="Market / Street / City"
+              placeholder="Market / City"
             />
           </div>
-
           <div>
-            <label className="field-label">Notes</label>
+            <label className="label">Notes</label>
             <textarea
               className="input"
               rows={2}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Optional supplier notes..."
+              placeholder="Optional credit terms or supplier notes"
             />
           </div>
-
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button type="button" className="btn" onClick={() => setFormOpen(false)} disabled={saving}>
+            <button type="button" className="btn" onClick={() => setFormOpen(false)}>
               Cancel
             </button>
             <button type="submit" className="btn btn-primary" disabled={saving}>
@@ -418,72 +514,14 @@ export function SuppliersView() {
         </form>
       </Modal>
 
-      <Modal
-        open={Boolean(detail)}
-        title={`Supplier Details — ${detail?.name ?? ''}`}
-        onClose={() => setDetail(null)}
-      >
-        {detail && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ fontSize: 13, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-              <div><strong>Phone:</strong> {detail.phone || '—'}</div>
-              <div><strong>Email:</strong> {detail.email || '—'}</div>
-              <div style={{ gridColumn: '1 / -1' }}><strong>Address:</strong> {detail.address || '—'}</div>
-              {detail.notes && <div style={{ gridColumn: '1 / -1' }}><strong>Notes:</strong> {detail.notes}</div>}
-            </div>
-
-            <div style={{ fontWeight: 600, fontSize: 13 }}>Recent Purchase Invoices ({detail.invoiceCount})</div>
-            {detail.recentInvoices.length === 0 ? (
-              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No purchase invoices recorded yet.</div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 220, overflowY: 'auto' }}>
-                {detail.recentInvoices.map((inv) => (
-                  <div
-                    key={inv.id}
-                    style={{
-                      border: '1px solid var(--border)',
-                      borderRadius: 6,
-                      padding: '8px 10px',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      fontSize: 12,
-                    }}
-                  >
-                    <div>
-                      <strong>{inv.invoiceNo ?? 'DRAFT'}</strong>
-                      {inv.supplierInvoiceNo ? ` (Bill: ${inv.supplierInvoiceNo})` : ''}
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {new Date(inv.invoiceDate).toLocaleDateString()}
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                      <span>PKR {(Number(inv.grandTotalPaisa) / 100).toLocaleString()}</span>
-                      <Badge variant={inv.status === 'CONFIRMED' ? 'success' : inv.status === 'VOIDED' ? 'danger' : 'neutral'}>
-                        {inv.status}
-                      </Badge>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="button" className="btn" onClick={() => setDetail(null)}>
-                Close
-              </button>
-            </div>
-          </div>
-        )}
-      </Modal>
-
+      {/* Archive / Restore Confirm */}
       <ConfirmDialog
         open={archiveTarget !== null}
         title={archiveTarget?.isActive ? 'Archive Supplier?' : 'Restore Supplier?'}
         message={
           archiveTarget?.isActive
-            ? `Archive "${archiveTarget.name}"? Archived suppliers cannot be selected on new purchase invoices, while historical invoices remain preserved.`
-            : `Restore "${archiveTarget?.name}" so it can be selected for new purchase invoices?`
+            ? `Archive "${archiveTarget.name}"? Historical invoices, payments, and ledger remain intact, but new purchases, payments, and returns will be blocked.`
+            : `Restore "${archiveTarget?.name ?? ''}" to active suppliers?`
         }
         confirmLabel={archiveTarget?.isActive ? 'Archive' : 'Restore'}
         busy={archiving}

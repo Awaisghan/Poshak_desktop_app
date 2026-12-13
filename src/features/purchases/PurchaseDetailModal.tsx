@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { CheckCircle2, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, RotateCcw, ShieldAlert } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Modal } from '../../components/ui/Modal';
 import type { PurchaseInvoiceItemRecord } from '../../types/ipc';
+import { PurchaseReturnModal } from '../suppliers/PurchaseReturnModal';
 
 interface PurchaseDetailModalProps {
   open: boolean;
@@ -20,6 +21,7 @@ export function PurchaseDetailModal({
 }: PurchaseDetailModalProps) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [voidOpen, setVoidOpen] = useState(false);
+  const [returnOpen, setReturnOpen] = useState(false);
   const [voidReason, setVoidReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -97,7 +99,7 @@ export function PurchaseDetailModal({
             >
               {invoice.status}
             </Badge>
-            <Badge variant="neutral">Payment: {invoice.paymentStatus} (Phase 4B)</Badge>
+            <Badge variant="neutral">Supplier Account Tracked</Badge>
             <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
               Supplier: <strong>{invoice.supplierName}</strong>
               {invoice.supplierInvoiceNo ? ` · Bill #${invoice.supplierInvoiceNo}` : ''}
@@ -209,19 +211,30 @@ export function PurchaseDetailModal({
               </button>
             )}
             {invoice.status === 'CONFIRMED' && !voidOpen && (
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setVoidOpen(true)}
-                disabled={busy || !isVoidEligible}
-                title={
-                  isVoidEligible
-                    ? 'Void untouched purchase invoice'
-                    : 'Cannot void because stock from this invoice has already been sold or adjusted'
-                }
-              >
-                Void Invoice
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setReturnOpen(true)}
+                  disabled={busy}
+                >
+                  <RotateCcw size={14} />
+                  Return to Supplier
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setVoidOpen(true)}
+                  disabled={busy || !isVoidEligible}
+                  title={
+                    isVoidEligible
+                      ? 'Void untouched purchase invoice'
+                      : 'Cannot void because stock from this invoice has already been sold or adjusted'
+                  }
+                >
+                  Void Invoice
+                </button>
+              </>
             )}
             <button type="button" className="btn" onClick={onClose}>
               Close
@@ -238,6 +251,19 @@ export function PurchaseDetailModal({
         busy={busy}
         onCancel={() => setConfirmOpen(false)}
         onConfirm={() => void handleConfirm()}
+      />
+
+      <PurchaseReturnModal
+        open={returnOpen}
+        initialPurchaseInvoiceId={invoice.id}
+        onClose={() => setReturnOpen(false)}
+        onCreated={(created) => {
+          setReturnOpen(false);
+          onUpdated(
+            `Recorded purchase return ${created.returnNo} (${created.totalReturnValueDisplay}) against ${invoice.invoiceNo}.`,
+          );
+          onClose();
+        }}
       />
     </>
   );

@@ -8,13 +8,20 @@ import { AuditLogsView } from './features/audit/AuditLogsView';
 import { LoginView } from './features/auth/LoginView';
 import { SetupOwnerView } from './features/auth/SetupOwnerView';
 import { ProductsWorkspace } from './features/products/ProductsWorkspace';
+import { BarcodesWorkspace } from './features/barcodes/BarcodesWorkspace';
 import { InventoryWorkspace } from './features/inventory/InventoryWorkspace';
 import { SuppliersView } from './features/suppliers/SuppliersView';
 import { PurchasesWorkspace } from './features/purchases/PurchasesWorkspace';
 import { PosWorkspace } from './features/pos/PosWorkspace';
 import { ReturnsWorkspace } from './features/returns/ReturnsWorkspace';
+import { CustomersWorkspace } from './features/customers/CustomersWorkspace';
+import { CashWorkspace } from './features/cash/CashWorkspace';
+import { ExpensesWorkspace } from './features/expenses/ExpensesWorkspace';
+import { DashboardWorkspace } from './features/dashboard/DashboardWorkspace';
+import { ProfitLossView } from './features/reports/ProfitLossView';
+import { StockReportsView } from './features/reports/StockReportsView';
+import { BackupsWorkspace } from './features/backups/BackupsWorkspace';
 import { SettingsView } from './features/settings/SettingsView';
-import { SystemReadinessView } from './features/system/SystemReadinessView';
 import type { AuthStatus, SystemHealth, SystemInfo } from './types/ipc';
 
 export function App() {
@@ -182,15 +189,18 @@ export function App() {
         onLogout={() => void handleLogout()}
       >
         {activeModule === 'dashboard' ? (
-          <SystemReadinessView
+          <DashboardWorkspace
             info={info}
             health={health}
-            error={error}
-            loading={loading}
-            onRefresh={() => void handleRefreshSystem()}
+            systemError={error}
+            systemLoading={loading}
+            onRefreshSystem={() => void handleRefreshSystem()}
+            onNavigate={setActiveModule}
           />
         ) : activeModule === 'products' ? (
           <ProductsWorkspace />
+        ) : activeModule === 'barcodes' ? (
+          <BarcodesWorkspace />
         ) : activeModule === 'inventory' ? (
           <InventoryWorkspace />
         ) : activeModule === 'suppliers' ? (
@@ -201,6 +211,18 @@ export function App() {
           <PosWorkspace />
         ) : activeModule === 'returns' ? (
           <ReturnsWorkspace />
+        ) : activeModule === 'customers' ? (
+          <CustomersWorkspace />
+        ) : activeModule === 'cash' ? (
+          <CashWorkspace />
+        ) : activeModule === 'expenses' ? (
+          <ExpensesWorkspace />
+        ) : activeModule === 'reports-pl' ? (
+          <ProfitLossView />
+        ) : activeModule === 'reports-stock' ? (
+          <StockReportsView />
+        ) : activeModule === 'backups' ? (
+          <BackupsWorkspace onRestored={() => void refreshAuthAndSystem()} />
         ) : activeModule === 'settings' ? (
           <SettingsView onPasswordChanged={() => void refreshAuthAndSystem()} />
         ) : activeModule === 'audit' ? (

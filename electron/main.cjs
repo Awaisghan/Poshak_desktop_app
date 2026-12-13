@@ -237,6 +237,7 @@ if (gotSingleInstanceLock) {
         ipcMain,
         app,
         appPaths,
+        migrationsDir: resolveMigrationsDir(),
         logger,
         sessionStore,
         devServerUrl: DEV_SERVER_URL,

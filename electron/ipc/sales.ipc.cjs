@@ -30,6 +30,11 @@ const lookupBarcodeSchema = z
 const createSaleSchema = z
   .object({
     clientRequestId: z.string().trim().min(1).max(120).optional(),
+    customerId: z.string().trim().min(1).nullable().optional(),
+    isCreditSale: z.boolean().optional(),
+    advanceAppliedPkr: z.string().trim().max(40).optional(),
+    overrideCreditLimit: z.boolean().optional(),
+    creditLimitOverrideReason: z.string().trim().max(300).optional(),
     invoiceDiscountPkr: z.string().trim().max(40).optional(),
     amountReceivedPkr: z.string().trim().min(1).max(40),
     notes: z.string().trim().max(300).nullable().optional(),
@@ -40,6 +45,7 @@ const createSaleSchema = z
             variantId: z.string().trim().min(1),
             quantity: z.number().int().positive().max(100000),
             discountPkr: z.string().trim().max(40).optional(),
+            unitPriceOverridePkr: z.string().trim().max(40).optional(),
           })
           .strict(),
       )

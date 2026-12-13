@@ -12,6 +12,11 @@ const { registerSuppliersIpc } = require('./suppliers.ipc.cjs');
 const { registerPurchasesIpc } = require('./purchases.ipc.cjs');
 const { registerSalesIpc } = require('./sales.ipc.cjs');
 const { registerReturnsIpc } = require('./returns.ipc.cjs');
+const { registerCustomersIpc } = require('./customers.ipc.cjs');
+const { registerCashIpc } = require('./cash.ipc.cjs');
+const { registerExpensesIpc } = require('./expenses.ipc.cjs');
+const { registerReportsIpc } = require('./reports.ipc.cjs');
+const { registerBackupsIpc } = require('./backups.ipc.cjs');
 
 /**
  * Registers all domain IPC handlers through the centralized secure registrar.
@@ -56,6 +61,18 @@ function registerAllIpc(ctx) {
   registerPurchasesIpc({ registerIpc: register, sessionStore: ctx.sessionStore });
   registerSalesIpc({ registerIpc: register, sessionStore: ctx.sessionStore });
   registerReturnsIpc({ registerIpc: register, sessionStore: ctx.sessionStore });
+  registerCustomersIpc({ registerIpc: register, sessionStore: ctx.sessionStore });
+  registerCashIpc({ registerIpc: register, sessionStore: ctx.sessionStore });
+  registerExpensesIpc({ registerIpc: register, sessionStore: ctx.sessionStore });
+  registerReportsIpc({ registerIpc: register });
+  registerBackupsIpc({
+    registerIpc: register,
+    app: ctx.app,
+    appPaths: ctx.appPaths,
+    migrationsDir: ctx.migrationsDir,
+    logger: ctx.logger,
+    sessionStore: ctx.sessionStore,
+  });
 }
 
 module.exports = { registerAllIpc };

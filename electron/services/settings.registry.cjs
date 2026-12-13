@@ -19,12 +19,32 @@ const SETTINGS_REGISTRY = [
     schema: z.string().trim().min(1, 'Shop name is required').max(100),
   },
   {
-    key: 'shop.phone',
-    label: 'Shop Phone',
+    key: 'shop.tagline',
+    label: 'Shop Tagline',
     category: 'shop',
     valueType: 'string',
-    defaultValue: '',
-    description: 'Contact phone number printed on receipts.',
+    defaultValue: 'Cloth & Ready-Made Garments',
+    description: 'Subtitle printed below the shop name on receipts.',
+    isSensitive: false,
+    schema: z.string().trim().max(120),
+  },
+  {
+    key: 'shop.phone',
+    label: 'Shop Phone / WhatsApp 1',
+    category: 'shop',
+    valueType: 'string',
+    defaultValue: '0313-9888606',
+    description: 'Primary WhatsApp/contact number printed on receipts.',
+    isSensitive: false,
+    schema: z.string().trim().max(30),
+  },
+  {
+    key: 'shop.whatsapp',
+    label: 'Shop Phone / WhatsApp 2',
+    category: 'shop',
+    valueType: 'string',
+    defaultValue: '0335-9519574',
+    description: 'Secondary WhatsApp/contact number printed on receipts.',
     isSensitive: false,
     schema: z.string().trim().max(30),
   },
@@ -33,7 +53,7 @@ const SETTINGS_REGISTRY = [
     label: 'Shop Address',
     category: 'shop',
     valueType: 'string',
-    defaultValue: '',
+    defaultValue: 'Ittefaq Market, Near Sheikh Baba Mazar, Zyarat Road, Pabbi',
     description: 'Street / market address printed on receipts.',
     isSensitive: false,
     schema: z.string().trim().max(250),
@@ -47,6 +67,28 @@ const SETTINGS_REGISTRY = [
     description: 'City name for shop profile.',
     isSensitive: false,
     schema: z.string().trim().max(60),
+  },
+  {
+    key: 'shop.timezone',
+    label: 'Business Timezone',
+    category: 'shop',
+    valueType: 'string',
+    defaultValue: 'Asia/Karachi',
+    description: 'IANA timezone used for daily, weekly, monthly, and yearly reporting boundaries.',
+    isSensitive: false,
+    schema: z
+      .string()
+      .trim()
+      .min(1, 'Timezone is required')
+      .max(64)
+      .refine((v) => {
+        try {
+          new Intl.DateTimeFormat('en-US', { timeZone: v });
+          return true;
+        } catch {
+          return false;
+        }
+      }, 'Must be a valid IANA timezone (e.g. Asia/Karachi)'),
   },
   {
     key: 'pos.defaultCurrency',
@@ -69,12 +111,42 @@ const SETTINGS_REGISTRY = [
     schema: booleanStringSchema,
   },
   {
+    key: 'pos.allowPriceOverride',
+    label: 'Allow POS Price Override',
+    category: 'pos',
+    valueType: 'boolean',
+    defaultValue: 'true',
+    description: 'Allow editing item selling price during POS checkout for bargaining / non-fixed price sales.',
+    isSensitive: false,
+    schema: booleanStringSchema,
+  },
+  {
     key: 'receipt.footer',
     label: 'Receipt Footer Message',
     category: 'pos',
     valueType: 'string',
-    defaultValue: 'Thank you for shopping at POSHAK!',
+    defaultValue: 'Thank you for shopping at PoShak Palace!',
     description: 'Footer note printed at the bottom of sales receipts.',
+    isSensitive: false,
+    schema: z.string().trim().max(200),
+  },
+  {
+    key: 'receipt.policy',
+    label: 'Receipt Return Policy (Urdu / English)',
+    category: 'pos',
+    valueType: 'string',
+    defaultValue: 'خریدا ہوا مال واپس نہیں ہو سکتا',
+    description: 'Policy notice printed above the receipt footer.',
+    isSensitive: false,
+    schema: z.string().trim().max(300),
+  },
+  {
+    key: 'receipt.socialIds',
+    label: 'Social Media IDs (TikTok / Instagram)',
+    category: 'pos',
+    valueType: 'string',
+    defaultValue: 'tiktok.com/@poshak.palace | tiktok.com/@bilalposhak1',
+    description: 'Optional TikTok / Instagram / Facebook handles printed on receipts.',
     isSensitive: false,
     schema: z.string().trim().max(200),
   },

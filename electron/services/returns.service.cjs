@@ -3,11 +3,17 @@ const { z } = require('zod');
 const { AppError } = require('../utils/errors.cjs');
 const { parsePkrToPaisa, formatPaisaToPkr } = require('../utils/currency.cjs');
 const { recordAudit } = require('./audit.service.cjs');
+const { recordAutoCashMovementIfOpenInTx } = require('./cash.service.cjs');
 const {
   requireActor,
   runStockTxWithRetry,
   consumeStockFifo,
 } = require('./inventory.service.cjs');
+const {
+  computeCustomerSnapshotInTx,
+  assertCustomerReconciliationInTx,
+  appendCustomerLedgerEntryInTx,
+} = require('./customers.service.cjs');
 
 const INCLUDE_FULL_RETURN = {
   originalSale: {
@@ -16,6 +22,20 @@ const INCLUDE_FULL_RETURN = {
       invoiceNo: true,
       soldAt: true,
       grandTotalPaisa: true,
+      customerId: true,
+    },
+  },
+  customer: {
+    select: {
+      id: true,
+      customerCode: true,
+      name: true,
+    },
+  },
+  creditAllocations: {
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    include: {
+      targetSale: { select: { id: true, invoiceNo: true } },
     },
   },
   items: {
@@ -126,6 +146,14 @@ function computeReturnRequestHash(payload) {
         discountPaisa: i.discountPaisa.toString(),
       })),
     cashReceivedPaisa: payload.cashReceivedPaisa.toString(),
+    ...(payload.refundSettlementMode && payload.refundSettlementMode !== 'CASH_REFUND'
+      ? {
+          refundSettlementMode: payload.refundSettlementMode,
+          customerCreditPaisa: (payload.requestedCustomerCreditPaisa ?? 0n).toString(),
+          creditAllocationMode: payload.creditAllocationMode ?? 'SOURCE_THEN_FIFO',
+          creditAllocations: payload.creditAllocations ?? [],
+        }
+      : {}),
   };
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
@@ -181,6 +209,9 @@ function serializeSalesReturn(ret) {
     returnNo: ret.returnNo,
     clientRequestId: ret.clientRequestId ?? null,
     originalSaleId: ret.originalSaleId,
+    customerId: ret.customerId ?? null,
+    customerCode: ret.customer?.customerCode ?? null,
+    customerName: ret.customer?.name ?? null,
     originalInvoiceNo: ret.originalSale?.invoiceNo ?? '',
     originalSoldAt: ret.originalSale?.soldAt ? ret.originalSale.soldAt.toISOString() : null,
     type: ret.type,
@@ -196,6 +227,8 @@ function serializeSalesReturn(ret) {
     settlementType: ret.settlementType,
     cashRefundPaisa: ret.cashRefundPaisa.toString(),
     cashRefundDisplay: formatPaisaToPkr(ret.cashRefundPaisa),
+    customerCreditPaisa: (ret.customerCreditPaisa ?? 0n).toString(),
+    customerCreditDisplay: formatPaisaToPkr(ret.customerCreditPaisa ?? 0n),
     cashReceivedPaisa: ret.cashReceivedPaisa.toString(),
     cashReceivedDisplay: formatPaisaToPkr(ret.cashReceivedPaisa),
     changeReturnedPaisa: ret.changeReturnedPaisa.toString(),
@@ -262,6 +295,28 @@ function serializeSalesReturn(ret) {
       knownCogsDisplay: formatPaisaToPkr(ex.knownCogsPaisa),
       unknownCostUnits: ex.unknownCostUnits,
     })),
+    settlements: (ret.settlements ?? []).map((s) => ({
+      id: s.id,
+      direction: s.direction,
+      method: s.method,
+      settlementAmountPaisa: s.settlementAmountPaisa.toString(),
+      settlementAmountDisplay: formatPaisaToPkr(s.settlementAmountPaisa),
+      cashTenderedPaisa: s.cashTenderedPaisa.toString(),
+      cashTenderedDisplay: formatPaisaToPkr(s.cashTenderedPaisa),
+      changeReturnedPaisa: s.changeReturnedPaisa.toString(),
+      changeReturnedDisplay: formatPaisaToPkr(s.changeReturnedPaisa),
+      settledAt: s.settledAt.toISOString(),
+      actorId: s.actorId,
+      actorName: s.actorName,
+    })),
+    creditAllocations: (ret.creditAllocations ?? []).map((ca) => ({
+      id: ca.id,
+      sourceSaleId: ca.sourceSaleId,
+      targetSaleId: ca.targetSaleId,
+      targetInvoiceNo: ca.targetSale?.invoiceNo ?? '',
+      allocatedPaisa: ca.allocatedPaisa.toString(),
+      allocatedDisplay: formatPaisaToPkr(ca.allocatedPaisa),
+    })),
     settlement: (() => {
       const s = ret.settlements?.[0] ?? null;
       return s
@@ -303,6 +358,9 @@ async function getSaleReturnContext(prisma, input) {
   const sale = await prisma.sale.findUnique({
     where: parsed.saleId ? { id: parsed.saleId } : { invoiceNo: normalizedInvoiceNo },
     include: {
+      customer: {
+        select: { id: true, customerCode: true, name: true },
+      },
       items: {
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
         include: {
@@ -329,9 +387,22 @@ async function getSaleReturnContext(prisma, input) {
     throw new AppError('NOT_FOUND', 'Sale invoice was not found.');
   }
 
+  let customerContext = null;
+  if (sale.customerId && sale.customer) {
+    const snap = await computeCustomerSnapshotInTx(prisma, sale.customerId);
+    customerContext = {
+      customerId: sale.customer.id,
+      customerCode: sale.customer.customerCode,
+      customerName: sale.customer.name,
+      totalInvoiceDuePaisa: snap.totalInvoiceDuePaisa.toString(),
+      totalInvoiceDueDisplay: formatPaisaToPkr(snap.totalInvoiceDuePaisa),
+    };
+  }
+
   return {
     saleId: sale.id,
     invoiceNo: sale.invoiceNo,
+    customer: customerContext,
     soldAt: sale.soldAt.toISOString(),
     grandTotalPaisa: sale.grandTotalPaisa.toString(),
     grandTotalDisplay: formatPaisaToPkr(sale.grandTotalPaisa),
@@ -385,6 +456,26 @@ const createSalesReturnSchema = z
     reason: z.string().trim().min(1).max(300),
     notes: z.string().trim().max(300).nullable().optional(),
     cashReceivedPkr: z.string().trim().max(40).optional(),
+    refundSettlementMode: z
+      .enum(['CASH_REFUND', 'CUSTOMER_CREDIT', 'MIXED', 'AUTO_CREDIT_THEN_CASH'])
+      .optional()
+      .default('CASH_REFUND'),
+    customerCreditPkr: z.string().trim().max(40).optional(),
+    creditAllocationMode: z
+      .enum(['SOURCE_THEN_FIFO', 'SOURCE_ONLY', 'MANUAL', 'UNALLOCATED'])
+      .optional()
+      .default('SOURCE_THEN_FIFO'),
+    creditAllocations: z
+      .array(
+        z
+          .object({
+            targetSaleId: z.string().trim().min(1),
+            amountPkr: z.string().trim().min(1).max(40),
+          })
+          .strict(),
+      )
+      .max(200)
+      .optional(),
     returnItems: z
       .array(
         z
@@ -440,6 +531,14 @@ async function createSalesReturn(prisma, input, actorInput) {
     parsed.cashReceivedPkr && parsed.cashReceivedPkr.trim() !== ''
       ? parsePkrToPaisa(parsed.cashReceivedPkr, { allowNegative: false })
       : 0n;
+  const requestedCustomerCreditPaisa =
+    parsed.customerCreditPkr && parsed.customerCreditPkr.trim() !== ''
+      ? parsePkrToPaisa(parsed.customerCreditPkr, { allowNegative: false })
+      : 0n;
+  const manualCreditAllocations = (parsed.creditAllocations ?? []).map((ca) => ({
+    targetSaleId: ca.targetSaleId,
+    allocatedPaisa: parsePkrToPaisa(ca.amountPkr, { allowNegative: false }),
+  }));
 
   const requestHash = computeReturnRequestHash({
     originalSaleId: parsed.originalSaleId,
@@ -449,6 +548,13 @@ async function createSalesReturn(prisma, input, actorInput) {
     returnItems: parsed.returnItems,
     exchangeItems: consolidatedExchange,
     cashReceivedPaisa,
+    refundSettlementMode: parsed.refundSettlementMode,
+    requestedCustomerCreditPaisa,
+    creditAllocationMode: parsed.creditAllocationMode,
+    creditAllocations: manualCreditAllocations.map((ca) => ({
+      targetSaleId: ca.targetSaleId,
+      allocatedPaisa: ca.allocatedPaisa.toString(),
+    })),
   });
 
   if (parsed.clientRequestId) {
@@ -686,24 +792,153 @@ async function createSalesReturn(prisma, input, actorInput) {
       const netDifferencePaisa = totalReplacementValuePaisa - totalReturnValuePaisa;
       let settlementType;
       let cashRefundPaisa = 0n;
+      let customerCreditPaisa = 0n;
       let appliedCashReceivedPaisa = 0n;
       let changeReturnedPaisa = 0n;
-      let settlementDirection;
-      let settlementMethod;
-      let settlementAmountPaisa = 0n;
+      const plannedSettlementRows = [];
+      const plannedCreditAllocations = [];
+      let customerSnap = null;
+
+      if (sale.customerId) {
+        customerSnap = await computeCustomerSnapshotInTx(tx, sale.customerId);
+      }
 
       if (netDifferencePaisa < 0n) {
+        const totalRefundPaisa = -netDifferencePaisa;
         if (cashReceivedPaisa > 0n) {
           throw new AppError(
             'VALIDATION_ERROR',
-            'Cash received cannot be provided when a cash refund is owed to the customer.',
+            'Cash received cannot be provided when a refund/credit is owed to the customer.',
           );
         }
-        settlementType = 'CASH_REFUND';
-        cashRefundPaisa = -netDifferencePaisa;
-        settlementDirection = 'OUTBOUND_REFUND';
-        settlementMethod = 'CASH';
-        settlementAmountPaisa = cashRefundPaisa;
+
+        const mode = parsed.refundSettlementMode;
+        if (!sale.customerId && mode !== 'CASH_REFUND') {
+          throw new AppError(
+            'VALIDATION_ERROR',
+            'Walk-in sales without a registered customer can only settle refunds in cash.',
+          );
+        }
+
+        if (mode === 'CASH_REFUND') {
+          settlementType = 'CASH_REFUND';
+          cashRefundPaisa = totalRefundPaisa;
+          customerCreditPaisa = 0n;
+        } else if (mode === 'CUSTOMER_CREDIT') {
+          settlementType = 'CUSTOMER_CREDIT';
+          customerCreditPaisa = totalRefundPaisa;
+          cashRefundPaisa = 0n;
+        } else if (mode === 'MIXED') {
+          if (requestedCustomerCreditPaisa <= 0n || requestedCustomerCreditPaisa >= totalRefundPaisa) {
+            throw new AppError(
+              'VALIDATION_ERROR',
+              'MIXED return settlement requires customerCreditPkr strictly between 0 and total refund.',
+            );
+          }
+          settlementType = 'MIXED_CREDIT_AND_CASH_REFUND';
+          customerCreditPaisa = requestedCustomerCreditPaisa;
+          cashRefundPaisa = totalRefundPaisa - customerCreditPaisa;
+        } else {
+          // AUTO_CREDIT_THEN_CASH: apply up to customer's total invoice due, refund any remainder in cash
+          const totalDue = customerSnap.totalInvoiceDuePaisa;
+          customerCreditPaisa = totalRefundPaisa <= totalDue ? totalRefundPaisa : totalDue;
+          cashRefundPaisa = totalRefundPaisa - customerCreditPaisa;
+          if (customerCreditPaisa === 0n) {
+            settlementType = 'CASH_REFUND';
+          } else if (cashRefundPaisa === 0n) {
+            settlementType = 'CUSTOMER_CREDIT';
+          } else {
+            settlementType = 'MIXED_CREDIT_AND_CASH_REFUND';
+          }
+        }
+
+        if (customerCreditPaisa > 0n) {
+          plannedSettlementRows.push({
+            direction: 'ACCOUNT_CREDIT',
+            method: 'CUSTOMER_CREDIT',
+            settlementAmountPaisa: customerCreditPaisa,
+            cashTenderedPaisa: 0n,
+            changeReturnedPaisa: 0n,
+          });
+        }
+        if (cashRefundPaisa > 0n) {
+          plannedSettlementRows.push({
+            direction: 'OUTBOUND_REFUND',
+            method: 'CASH',
+            settlementAmountPaisa: cashRefundPaisa,
+            cashTenderedPaisa: 0n,
+            changeReturnedPaisa: 0n,
+          });
+        }
+
+        if (customerCreditPaisa > 0n) {
+          const allocMode = parsed.creditAllocationMode;
+          if (allocMode === 'MANUAL') {
+            let manualSum = 0n;
+            const seenTargets = new Set();
+            for (const ca of manualCreditAllocations) {
+              if (ca.allocatedPaisa <= 0n) {
+                throw new AppError('VALIDATION_ERROR', 'Return credit allocation must be positive.');
+              }
+              if (seenTargets.has(ca.targetSaleId)) {
+                throw new AppError('VALIDATION_ERROR', 'Duplicate target invoice in return credit allocation.');
+              }
+              seenTargets.add(ca.targetSaleId);
+              const targetInv = customerSnap.invoiceSummaries.get(ca.targetSaleId);
+              if (!targetInv) {
+                throw new AppError(
+                  'FORBIDDEN_OWNERSHIP',
+                  `Target invoice ${ca.targetSaleId} does not belong to the return customer.`,
+                );
+              }
+              if (ca.allocatedPaisa > targetInv.remainingDuePaisa) {
+                throw new AppError(
+                  'ALLOCATION_EXCEEDS_DUE',
+                  `Return credit (${formatPaisaToPkr(ca.allocatedPaisa)}) exceeds remaining due (${formatPaisaToPkr(targetInv.remainingDuePaisa)}) on ${targetInv.invoiceNo}.`,
+                );
+              }
+              plannedCreditAllocations.push({
+                targetSaleId: targetInv.saleId,
+                allocatedPaisa: ca.allocatedPaisa,
+              });
+              manualSum += ca.allocatedPaisa;
+            }
+            if (manualSum > customerCreditPaisa) {
+              throw new AppError(
+                'VALIDATION_ERROR',
+                'Sum of return credit allocations exceeds customerCreditPaisa.',
+              );
+            }
+          } else if (allocMode === 'SOURCE_ONLY') {
+            const sourceInv = customerSnap.invoiceSummaries.get(sale.id);
+            const take =
+              sourceInv && sourceInv.remainingDuePaisa > 0n
+                ? sourceInv.remainingDuePaisa < customerCreditPaisa
+                  ? sourceInv.remainingDuePaisa
+                  : customerCreditPaisa
+                : 0n;
+            if (take > 0n) {
+              plannedCreditAllocations.push({ targetSaleId: sale.id, allocatedPaisa: take });
+            }
+          } else if (allocMode === 'SOURCE_THEN_FIFO') {
+            let rem = customerCreditPaisa;
+            const sourceInv = customerSnap.invoiceSummaries.get(sale.id);
+            if (sourceInv && sourceInv.remainingDuePaisa > 0n) {
+              const take =
+                sourceInv.remainingDuePaisa < rem ? sourceInv.remainingDuePaisa : rem;
+              plannedCreditAllocations.push({ targetSaleId: sale.id, allocatedPaisa: take });
+              rem -= take;
+            }
+            for (const inv of customerSnap.invoiceSummaries.values()) {
+              if (rem <= 0n) break;
+              if (inv.saleId === sale.id || inv.remainingDuePaisa <= 0n) continue;
+              const take = inv.remainingDuePaisa < rem ? inv.remainingDuePaisa : rem;
+              plannedCreditAllocations.push({ targetSaleId: inv.saleId, allocatedPaisa: take });
+              rem -= take;
+            }
+          }
+          // allocMode === 'UNALLOCATED' leaves plannedCreditAllocations empty (available return credit)
+        }
       } else if (netDifferencePaisa > 0n) {
         if (cashReceivedPaisa < netDifferencePaisa) {
           throw new AppError(
@@ -714,9 +949,13 @@ async function createSalesReturn(prisma, input, actorInput) {
         settlementType = 'CASH_ADDITIONAL_PAYMENT';
         appliedCashReceivedPaisa = cashReceivedPaisa;
         changeReturnedPaisa = cashReceivedPaisa - netDifferencePaisa;
-        settlementDirection = 'INBOUND_PAYMENT';
-        settlementMethod = 'CASH';
-        settlementAmountPaisa = netDifferencePaisa;
+        plannedSettlementRows.push({
+          direction: 'INBOUND_PAYMENT',
+          method: 'CASH',
+          settlementAmountPaisa: netDifferencePaisa,
+          cashTenderedPaisa: appliedCashReceivedPaisa,
+          changeReturnedPaisa,
+        });
       } else if (parsed.type === 'EXCHANGE') {
         if (cashReceivedPaisa > 0n) {
           throw new AppError(
@@ -725,9 +964,13 @@ async function createSalesReturn(prisma, input, actorInput) {
           );
         }
         settlementType = 'EVEN_EXCHANGE';
-        settlementDirection = 'NONE';
-        settlementMethod = 'NONE';
-        settlementAmountPaisa = 0n;
+        plannedSettlementRows.push({
+          direction: 'NONE',
+          method: 'NONE',
+          settlementAmountPaisa: 0n,
+          cashTenderedPaisa: 0n,
+          changeReturnedPaisa: 0n,
+        });
       } else {
         if (cashReceivedPaisa > 0n) {
           throw new AppError(
@@ -736,9 +979,13 @@ async function createSalesReturn(prisma, input, actorInput) {
           );
         }
         settlementType = 'NO_CASH_MOVEMENT';
-        settlementDirection = 'NONE';
-        settlementMethod = 'NONE';
-        settlementAmountPaisa = 0n;
+        plannedSettlementRows.push({
+          direction: 'NONE',
+          method: 'NONE',
+          settlementAmountPaisa: 0n,
+          cashTenderedPaisa: 0n,
+          changeReturnedPaisa: 0n,
+        });
       }
 
       // Persist SalesReturn header
@@ -749,6 +996,7 @@ async function createSalesReturn(prisma, input, actorInput) {
           clientRequestId: parsed.clientRequestId ?? null,
           requestHash: parsed.clientRequestId ? requestHash : null,
           originalSaleId: sale.id,
+          customerId: sale.customerId ?? null,
           type: parsed.type,
           status: 'COMPLETED',
           totalReturnValuePaisa,
@@ -756,6 +1004,7 @@ async function createSalesReturn(prisma, input, actorInput) {
           netDifferencePaisa,
           settlementType,
           cashRefundPaisa,
+          customerCreditPaisa,
           cashReceivedPaisa: appliedCashReceivedPaisa,
           changeReturnedPaisa,
           knownReturnedCogsPaisa,
@@ -914,19 +1163,71 @@ async function createSalesReturn(prisma, input, actorInput) {
         }
       }
 
-      // Persist reconciling SalesReturnSettlement atomically in the same transaction
-      await tx.salesReturnSettlement.create({
-        data: {
-          salesReturnId,
-          direction: settlementDirection,
-          method: settlementMethod,
-          settlementAmountPaisa,
-          cashTenderedPaisa: appliedCashReceivedPaisa,
-          changeReturnedPaisa,
-          actorId: actor.actorId,
-          actorName: actor.actorName,
-        },
-      });
+      // Persist reconciling SalesReturnSettlement row(s) atomically in the same transaction
+      for (const sRow of plannedSettlementRows) {
+        await tx.salesReturnSettlement.create({
+          data: {
+            salesReturnId,
+            direction: sRow.direction,
+            method: sRow.method,
+            settlementAmountPaisa: sRow.settlementAmountPaisa,
+            cashTenderedPaisa: sRow.cashTenderedPaisa,
+            changeReturnedPaisa: sRow.changeReturnedPaisa,
+            actorId: actor.actorId,
+            actorName: actor.actorName,
+          },
+        });
+
+        if (sRow.method === 'CASH' && sRow.settlementAmountPaisa > 0n) {
+          if (sRow.direction === 'REFUND_TO_CUSTOMER') {
+            await recordAutoCashMovementIfOpenInTx(tx, {
+              direction: 'OUT',
+              category: 'SALES_RETURN_CASH_REFUND',
+              amountPaisa: sRow.settlementAmountPaisa,
+              reason: `Sales return cash refund ${returnNo}`,
+              referenceType: 'SalesReturn',
+              referenceId: salesReturnId,
+              actor,
+            });
+          } else if (sRow.direction === 'COLLECT_FROM_CUSTOMER') {
+            await recordAutoCashMovementIfOpenInTx(tx, {
+              direction: 'IN',
+              category: 'SALES_EXCHANGE_CASH_IN',
+              amountPaisa: sRow.settlementAmountPaisa,
+              reason: `Sales exchange cash received ${returnNo}`,
+              referenceType: 'SalesReturn',
+              referenceId: salesReturnId,
+              actor,
+            });
+          }
+        }
+      }
+
+      if (sale.customerId && customerCreditPaisa > 0n) {
+        for (const ca of plannedCreditAllocations) {
+          await tx.customerReturnCreditAllocation.create({
+            data: {
+              salesReturnId,
+              sourceSaleId: sale.id,
+              targetSaleId: ca.targetSaleId,
+              customerId: sale.customerId,
+              allocatedPaisa: ca.allocatedPaisa,
+            },
+          });
+        }
+
+        await appendCustomerLedgerEntryInTx(tx, {
+          customerId: sale.customerId,
+          entryType: 'RETURN_CREDIT',
+          referenceType: 'SALES_RETURN',
+          referenceId: salesReturnId,
+          creditPaisa: customerCreditPaisa,
+          description: `Return credit ${returnNo} (${sale.invoiceNo})`,
+          actor,
+        });
+
+        await assertCustomerReconciliationInTx(tx, sale.customerId);
+      }
 
       await recordAudit(tx, {
         actorId: actor.actorId,
@@ -938,9 +1239,12 @@ async function createSalesReturn(prisma, input, actorInput) {
         after: {
           returnNo,
           originalSaleId: sale.id,
+          customerId: sale.customerId ?? null,
           originalInvoiceNo: sale.invoiceNo,
           type: parsed.type,
           settlementType,
+          cashRefundPaisa: cashRefundPaisa.toString(),
+          customerCreditPaisa: customerCreditPaisa.toString(),
           totalReturnValuePaisa: totalReturnValuePaisa.toString(),
           totalReplacementValuePaisa: totalReplacementValuePaisa.toString(),
           netDifferencePaisa: netDifferencePaisa.toString(),

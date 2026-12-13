@@ -4,7 +4,9 @@ import { Badge } from '../../components/ui/Badge';
 import { Card } from '../../components/ui/Card';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import type {
-  ProductVariantItem,
+  AuditCursor,
+  InventoryItem,
+  RefundSettlementMode,
   ReturnCondition,
   ReturnType,
   SaleRecord,
@@ -58,11 +60,16 @@ export function ProcessReturnTab() {
   const [reason, setReason] = useState('');
   const [notes, setNotes] = useState('');
   const [cashReceivedPkr, setCashReceivedPkr] = useState('');
+  const [refundSettlementMode, setRefundSettlementMode] =
+    useState<RefundSettlementMode>('AUTO_CREDIT_THEN_CASH');
+  const [customerCreditPkr, setCustomerCreditPkr] = useState('');
 
   // Exchange replacement state
   const [barcodeInput, setBarcodeInput] = useState('');
-  const [variants, setVariants] = useState<ProductVariantItem[]>([]);
-  const [stockByVariantId, setStockByVariantId] = useState<Record<string, number>>({});
+  const [replacementSearch, setReplacementSearch] = useState('');
+  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
+  const [invNextCursor, setInvNextCursor] = useState<AuditCursor | null>(null);
+  const [loadingMoreInv, setLoadingMoreInv] = useState(false);
   const [selectedVariantId, setSelectedVariantId] = useState('');
   const [replacementLines, setReplacementLines] = useState<ReplacementDraftLine[]>([]);
   const [exchangeLookupError, setExchangeLookupError] = useState<string | null>(null);
@@ -78,27 +85,40 @@ export function ProcessReturnTab() {
   const [printStatus, setPrintStatus] = useState<string | null>(null);
   const [printError, setPrintError] = useState<string | null>(null);
 
+  const loadReplacementInventory = useCallback(
+    async (searchTerm: string, cursor?: AuditCursor | null) => {
+      if (!window.poshak?.inventory) return;
+      if (cursor) setLoadingMoreInv(true);
+      try {
+        const invRes = await window.poshak.inventory.list({
+          limit: 100,
+          stockFilter: 'in_stock',
+          search: searchTerm.trim() || undefined,
+          cursor: cursor ?? undefined,
+        });
+        if (invRes.ok) {
+          setInventoryItems((prev) =>
+            cursor ? [...prev, ...invRes.data.items] : invRes.data.items,
+          );
+          setInvNextCursor(invRes.data.nextCursor);
+        }
+      } finally {
+        if (cursor) setLoadingMoreInv(false);
+      }
+    },
+    [],
+  );
+
   const loadRecentSalesAndVariants = useCallback(async () => {
     if (!window.poshak) return;
-    const [salesRes, varRes, invRes] = await Promise.all([
+    const [salesRes] = await Promise.all([
       window.poshak.sales.list({ limit: 15 }),
-      window.poshak.variants.list({ limit: 100, includeInactive: false }),
-      window.poshak.inventory.list({ limit: 200 }),
+      loadReplacementInventory(replacementSearch, null),
     ]);
     if (salesRes.ok) {
       setRecentSales(salesRes.data.items);
     }
-    if (varRes.ok) {
-      setVariants(varRes.data.items);
-    }
-    if (invRes.ok) {
-      const map: Record<string, number> = {};
-      for (const row of invRes.data.items) {
-        map[row.id] = row.availableQty;
-      }
-      setStockByVariantId(map);
-    }
-  }, []);
+  }, [loadReplacementInventory, replacementSearch]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -133,6 +153,8 @@ export function ProcessReturnTab() {
       setReason('');
       setNotes('');
       setCashReceivedPkr('');
+      setRefundSettlementMode(res.data.customer ? 'AUTO_CREDIT_THEN_CASH' : 'CASH_REFUND');
+      setCustomerCreditPkr('');
       setPendingRequestId(crypto.randomUUID());
     } finally {
       setLookupLoading(false);
@@ -190,10 +212,9 @@ export function ProcessReturnTab() {
 
   const handleAddSelectedVariant = () => {
     if (!selectedVariantId) return;
-    const v = variants.find((item) => item.id === selectedVariantId);
+    const v = inventoryItems.find((item) => item.id === selectedVariantId);
     if (!v) return;
-    const avail = stockByVariantId[v.id] ?? 0;
-    if (avail <= 0) {
+    if (v.availableQty <= 0) {
       setExchangeLookupError(`${v.sku} is currently out of stock.`);
       return;
     }
@@ -203,7 +224,7 @@ export function ProcessReturnTab() {
       sku: v.sku,
       label: `${v.designName} · ${v.sizeName}/${v.colorName}`,
       unitPricePaisa: BigInt(v.sellingPricePaisa),
-      availableQty: avail,
+      availableQty: v.availableQty,
     });
     setSelectedVariantId('');
   };
@@ -325,6 +346,12 @@ export function ProcessReturnTab() {
         reason: reason.trim(),
         notes: notes.trim() || null,
         cashReceivedPkr: netDifferencePaisa > 0n ? cashReceivedPkr.trim() : undefined,
+        refundSettlementMode:
+          netDifferencePaisa < 0n && saleCtx.customer ? refundSettlementMode : 'CASH_REFUND',
+        customerCreditPkr:
+          netDifferencePaisa < 0n && saleCtx.customer && refundSettlementMode === 'MIXED'
+            ? customerCreditPkr.trim()
+            : undefined,
         returnItems: activeReturnItems.map((entry) => ({
           originalSaleItemId: entry.item.saleItemId,
           quantity: entry.qty,
@@ -626,22 +653,67 @@ export function ProcessReturnTab() {
                 </div>
 
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <div style={{ position: 'relative', flex: 1, minWidth: 200 }}>
+                    <Search
+                      size={14}
+                      style={{
+                        position: 'absolute',
+                        left: 10,
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        color: 'var(--text-muted)',
+                      }}
+                    />
+                    <input
+                      type="text"
+                      className="input"
+                      style={{ paddingLeft: 30 }}
+                      placeholder="Search replacement suit by design name or SKU (all stock)..."
+                      value={replacementSearch}
+                      onChange={(e) => setReplacementSearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void loadReplacementInventory(replacementSearch, null);
+                        }
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void loadReplacementInventory(replacementSearch, null)}
+                  >
+                    <Search size={14} /> Search
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <select
                     className="input"
                     style={{ flex: 1, minWidth: 220 }}
                     value={selectedVariantId}
                     onChange={(e) => setSelectedVariantId(e.target.value)}
                   >
-                    <option value="">-- Or select active variant by SKU --</option>
-                    {variants.map((v) => {
-                      const avail = stockByVariantId[v.id] ?? 0;
-                      return (
-                        <option key={v.id} value={v.id} disabled={avail <= 0}>
-                          {v.sku} · {v.designName} ({v.sizeName}/{v.colorName}) — Rs {v.sellingPricePkr} (Avail: {avail})
-                        </option>
-                      );
-                    })}
+                    <option value="">
+                      -- Select in-stock variant ({inventoryItems.length} loaded) --
+                    </option>
+                    {inventoryItems.map((v) => (
+                      <option key={v.id} value={v.id} disabled={v.availableQty <= 0}>
+                        {v.sku} · {v.designName} ({v.sizeName}/{v.colorName}) — {v.sellingPricePkr} (Avail: {v.availableQty})
+                      </option>
+                    ))}
                   </select>
+                  {invNextCursor && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={loadingMoreInv}
+                      onClick={() => void loadReplacementInventory(replacementSearch, invNextCursor)}
+                    >
+                      {loadingMoreInv ? 'Loading...' : 'Load More (+100)'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn"
@@ -768,9 +840,43 @@ export function ProcessReturnTab() {
                   <div>Replacement Value: <strong>{formatPaisa(replacementCalc.totalPaisa)}</strong></div>
                 )}
                 {netDifferencePaisa < 0n && (
-                  <div>
-                    Cash Refund Due to Customer:{' '}
-                    <strong>{formatPaisa(-netDifferencePaisa)}</strong>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div>
+                      Total Refund / Credit Value:{' '}
+                      <strong>{formatPaisa(-netDifferencePaisa)}</strong>
+                    </div>
+                    {saleCtx.customer && (
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <span style={{ fontSize: 12 }}>
+                          Customer: <strong>{saleCtx.customer.customerName}</strong> (Outstanding:{' '}
+                          <strong>{saleCtx.customer.totalInvoiceDueDisplay}</strong>)
+                        </span>
+                        <select
+                          className="input"
+                          value={refundSettlementMode}
+                          onChange={(e) =>
+                            setRefundSettlementMode(e.target.value as RefundSettlementMode)
+                          }
+                        >
+                          <option value="AUTO_CREDIT_THEN_CASH">
+                            Auto: Credit Udhaar First, Refund Remainder Cash
+                          </option>
+                          <option value="CUSTOMER_CREDIT">100% Customer Account Credit</option>
+                          <option value="MIXED">Mixed (Custom Credit + Cash Refund)</option>
+                          <option value="CASH_REFUND">100% Cash Refund</option>
+                        </select>
+                        {refundSettlementMode === 'MIXED' && (
+                          <input
+                            type="text"
+                            className="input"
+                            style={{ width: 170 }}
+                            placeholder="Account Credit (PKR)"
+                            value={customerCreditPkr}
+                            onChange={(e) => setCustomerCreditPkr(e.target.value)}
+                          />
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
                 {netDifferencePaisa > 0n && (

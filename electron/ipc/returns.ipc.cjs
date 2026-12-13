@@ -41,6 +41,24 @@ const createReturnSchema = z
     reason: z.string().trim().min(1).max(300),
     notes: z.string().trim().max(300).nullable().optional(),
     cashReceivedPkr: z.string().trim().max(40).optional(),
+    refundSettlementMode: z
+      .enum(['CASH_REFUND', 'CUSTOMER_CREDIT', 'MIXED', 'AUTO_CREDIT_THEN_CASH'])
+      .optional(),
+    customerCreditPkr: z.string().trim().max(40).optional(),
+    creditAllocationMode: z
+      .enum(['SOURCE_THEN_FIFO', 'SOURCE_ONLY', 'MANUAL', 'UNALLOCATED'])
+      .optional(),
+    creditAllocations: z
+      .array(
+        z
+          .object({
+            targetSaleId: z.string().trim().min(1),
+            amountPkr: z.string().trim().min(1).max(40),
+          })
+          .strict(),
+      )
+      .max(200)
+      .optional(),
     returnItems: z
       .array(
         z

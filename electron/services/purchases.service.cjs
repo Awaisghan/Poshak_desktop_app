@@ -7,6 +7,10 @@ const {
   runStockTxWithRetry,
   createBatchWithMovement,
 } = require('./inventory.service.cjs');
+const {
+  appendSupplierLedgerEntryInTx,
+  assertSupplierReconciledInTx,
+} = require('./supplier-payables.service.cjs');
 
 function isDuplicateSupplierInvoiceError(err) {
   if (!err || typeof err !== 'object' || err.code !== 'P2002') {
@@ -620,6 +624,22 @@ async function confirmPurchaseInvoice(prisma, input, actor) {
         include: INCLUDE_FULL_INVOICE,
       });
 
+      if (confirmed.grandTotalPaisa > 0n) {
+        await appendSupplierLedgerEntryInTx(tx, {
+          supplierId: confirmed.supplierId,
+          entryType: 'PURCHASE_INVOICE',
+          referenceType: 'PurchaseInvoice',
+          referenceId: confirmed.id,
+          debitPaisa: 0n,
+          creditPaisa: confirmed.grandTotalPaisa,
+          description: `Purchase invoice ${confirmed.invoiceNo}`,
+          occurredAt: confirmed.confirmedAt ?? new Date(),
+          actor: validActor,
+        });
+      }
+
+      await assertSupplierReconciledInTx(tx, confirmed.supplierId);
+
       await recordAudit(tx, {
         actorId: validActor.actorId,
         actorName: validActor.actorName,
@@ -664,6 +684,10 @@ async function voidPurchaseInvoice(prisma, input, actor) {
               },
             },
           },
+          supplierAllocations: { include: { reversals: true } },
+          advanceApplications: { include: { reversals: true } },
+          returnCreditAllocs: { include: { reversals: true } },
+          purchaseReturns: { select: { id: true, returnNo: true } },
         },
       });
 
@@ -674,6 +698,27 @@ async function voidPurchaseInvoice(prisma, input, actor) {
         throw new AppError(
           'INVOICE_NOT_CONFIRMED',
           'Only CONFIRMED purchase invoices can be voided.',
+        );
+      }
+
+      // Phase 4B policy: Block void if any active payment allocation, advance application,
+      // return-credit allocation, or purchase return exists against this invoice.
+      const activePayAlloc = invoice.supplierAllocations.reduce(
+        (acc, a) => acc + (a.allocatedPaisa - a.reversals.reduce((s, r) => s + r.reversedPaisa, 0n)),
+        0n,
+      );
+      const activeAdvApp = invoice.advanceApplications.reduce(
+        (acc, a) => acc + (a.appliedPaisa - a.reversals.reduce((s, r) => s + r.reversedPaisa, 0n)),
+        0n,
+      );
+      const activeRetAlloc = invoice.returnCreditAllocs.reduce(
+        (acc, a) => acc + (a.allocatedPaisa - a.reversals.reduce((s, r) => s + r.reversedPaisa, 0n)),
+        0n,
+      );
+      if (activePayAlloc > 0n || activeAdvApp > 0n || activeRetAlloc > 0n || invoice.purchaseReturns.length > 0) {
+        throw new AppError(
+          'CANNOT_VOID_SETTLED_PURCHASE',
+          `Cannot void ${invoice.invoiceNo}: active supplier payments, advance/credit allocations, or purchase returns exist against this invoice. Reverse settlements first.`,
         );
       }
 
@@ -735,6 +780,22 @@ async function voidPurchaseInvoice(prisma, input, actor) {
         },
         include: INCLUDE_FULL_INVOICE,
       });
+
+      if (invoice.grandTotalPaisa > 0n) {
+        await appendSupplierLedgerEntryInTx(tx, {
+          supplierId: invoice.supplierId,
+          entryType: 'PURCHASE_VOID',
+          referenceType: 'PurchaseInvoice',
+          referenceId: invoice.id,
+          debitPaisa: invoice.grandTotalPaisa,
+          creditPaisa: 0n,
+          description: `Void purchase invoice ${invoice.invoiceNo}: ${parsed.reason}`,
+          occurredAt: voided.voidedAt ?? new Date(),
+          actor: validActor,
+        });
+      }
+
+      await assertSupplierReconciledInTx(tx, invoice.supplierId);
 
       await recordAudit(tx, {
         actorId: validActor.actorId,

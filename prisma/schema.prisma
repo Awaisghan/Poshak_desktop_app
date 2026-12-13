@@ -121,8 +121,10 @@ model ProductVariant {
   barcodes          Barcode[]
   stockBatches      StockBatch[]
   stockMovements    StockMovement[]
-  purchaseItems     PurchaseInvoiceItem[]
-  saleItems         SaleItem[]
+  purchaseItems         PurchaseInvoiceItem[]
+  purchaseReturnItems   PurchaseReturnItem[]
+  purchaseReturnBatches PurchaseReturnBatchMovement[]
+  saleItems             SaleItem[]
   returnItems       SalesReturnItem[]
   exchangeItems     SalesExchangeItem[]
   damagedRecords    DamagedStockRecord[]
@@ -194,9 +196,10 @@ model StockBatch {
   movements           StockMovement[]
   purchaseAllocations    PurchaseInvoiceItemBatch[]
   saleCostSlices         SaleItemCostSlice[]
-  returnRestockAllocs    SalesReturnCostAllocation[]   @relation("RestockBatch")
-  exchangeCostSlices     SalesExchangeItemCostSlice[]
-  createdAt              DateTime                      @default(now())
+  returnRestockAllocs     SalesReturnCostAllocation[]   @relation("RestockBatch")
+  exchangeCostSlices      SalesExchangeItemCostSlice[]
+  purchaseReturnMovements PurchaseReturnBatchMovement[]
+  createdAt               DateTime                      @default(now())
   updatedAt        DateTime            @updatedAt
 
   @@unique([id, variantId])
@@ -221,9 +224,10 @@ model StockMovement {
   variant       ProductVariant     @relation(fields: [variantId], references: [id], onDelete: Restrict)
   batch         StockBatch         @relation(fields: [batchId, variantId], references: [id, variantId], onDelete: Restrict, onUpdate: Restrict)
   saleCostSlice        SaleItemCostSlice?
-  returnRestockAlloc   SalesReturnCostAllocation?   @relation("RestockMovement")
-  exchangeCostSlice    SalesExchangeItemCostSlice?
-  createdAt            DateTime                     @default(now())
+  returnRestockAlloc          SalesReturnCostAllocation?   @relation("RestockMovement")
+  exchangeCostSlice           SalesExchangeItemCostSlice?
+  purchaseReturnBatchMovement PurchaseReturnBatchMovement?
+  createdAt                   DateTime                     @default(now())
 
   @@unique([id, batchId, variantId])
   @@index([variantId, createdAt, id])
@@ -238,44 +242,62 @@ model DocumentSequence {
 }
 
 model Supplier {
-  id               String            @id @default(cuid())
-  name             String
-  phone            String?
-  email            String?
-  address          String?
-  notes            String?
-  isActive         Boolean           @default(true)
-  purchaseInvoices PurchaseInvoice[]
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
+  id                    String                                   @id @default(cuid())
+  supplierCode          String?                                  @unique
+  name                  String
+  phone                 String?
+  email                 String?
+  address               String?
+  notes                 String?
+  isActive              Boolean                                  @default(true)
+  purchaseInvoices      PurchaseInvoice[]
+  payments              SupplierPayment[]
+  paymentAllocations    SupplierPaymentAllocation[]
+  paymentReversals      SupplierPaymentReversal[]
+  allocationReversals   SupplierPaymentAllocationReversal[]
+  purchaseReturns       PurchaseReturn[]
+  returnCreditAllocs    SupplierReturnCreditAllocation[]
+  returnCreditReversals SupplierReturnCreditAllocationReversal[]
+  advanceApplications   SupplierAdvanceApplication[]
+  advanceAppReversals   SupplierAdvanceApplicationReversal[]
+  advanceRefunds        SupplierAdvanceRefund[]
+  ledgerEntries         SupplierLedgerEntry[]
+  createdAt             DateTime                                 @default(now())
+  updatedAt             DateTime                                 @updatedAt
 
   @@index([isActive, name, id])
+  @@index([phone])
 }
 
 model PurchaseInvoice {
-  id                     String                @id @default(cuid())
-  invoiceNo              String?               @unique
+  id                     String                           @id @default(cuid())
+  invoiceNo              String?                          @unique
   supplierId             String
   supplierInvoiceNo      String?
   invoiceDate            DateTime
   status                 String
   subtotalPaisa          BigInt
   itemDiscountTotalPaisa BigInt
-  invoiceDiscountPaisa   BigInt                @default(0)
+  invoiceDiscountPaisa   BigInt                           @default(0)
   grandTotalPaisa        BigInt
-  paidPaisa              BigInt                @default(0)
-  paymentStatus          String                @default("UNPAID")
+  paidPaisa              BigInt                           @default(0)
+  paymentStatus          String                           @default("UNPAID")
   notes                  String?
   voidReason             String?
   confirmedAt            DateTime?
   voidedAt               DateTime?
   actorId                String
   actorName              String
-  supplier               Supplier              @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  supplier               Supplier                         @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   items                  PurchaseInvoiceItem[]
-  createdAt              DateTime              @default(now())
-  updatedAt              DateTime              @updatedAt
+  supplierAllocations    SupplierPaymentAllocation[]
+  purchaseReturns        PurchaseReturn[]
+  returnCreditAllocs     SupplierReturnCreditAllocation[]
+  advanceApplications    SupplierAdvanceApplication[]
+  createdAt              DateTime                         @default(now())
+  updatedAt              DateTime                         @updatedAt
 
+  @@unique([id, supplierId])
   @@index([supplierId, invoiceDate, id])
   @@index([status, createdAt, id])
 }
@@ -292,19 +314,22 @@ model PurchaseInvoiceItem {
   purchaseInvoice   PurchaseInvoice            @relation(fields: [purchaseInvoiceId], references: [id], onDelete: Cascade)
   variant           ProductVariant             @relation(fields: [variantId], references: [id], onDelete: Restrict)
   batchAllocations  PurchaseInvoiceItemBatch[]
+  returnItems       PurchaseReturnItem[]
 
+  @@unique([id, purchaseInvoiceId, variantId])
   @@index([purchaseInvoiceId, sortOrder, id])
   @@index([variantId])
 }
 
 model PurchaseInvoiceItemBatch {
-  id                    String              @id @default(cuid())
+  id                    String                        @id @default(cuid())
   purchaseInvoiceItemId String
   stockBatchId          String
   allocatedQuantity     Int
   allocatedCostPaisa    BigInt
-  purchaseInvoiceItem   PurchaseInvoiceItem @relation(fields: [purchaseInvoiceItemId], references: [id], onDelete: Restrict)
-  stockBatch            StockBatch          @relation(fields: [stockBatchId], references: [id], onDelete: Restrict)
+  purchaseInvoiceItem   PurchaseInvoiceItem           @relation(fields: [purchaseInvoiceItemId], references: [id], onDelete: Restrict)
+  stockBatch            StockBatch                    @relation(fields: [stockBatchId], references: [id], onDelete: Restrict)
+  returnBatchMovements  PurchaseReturnBatchMovement[]
 
   @@unique([purchaseInvoiceItemId, stockBatchId])
   @@index([purchaseInvoiceItemId])
@@ -838,4 +863,416 @@ model CustomerLedgerEntry {
 
   @@index([customerId, occurredAt, id])
   @@index([referenceType, referenceId])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4B: Supplier Accounts, Payables, Payments & Purchase Returns
+// ---------------------------------------------------------------------------
+
+model SupplierPayment {
+  id                  String                       @id @default(cuid())
+  paymentNo           String                       @unique
+  clientRequestId     String?                      @unique
+  requestHash         String?
+  supplierId          String
+  type                String
+  method              String
+  amountPaisa         BigInt
+  unallocatedPaisa    BigInt
+  referenceNo         String?
+  notes               String?
+  paidAt              DateTime                     @default(now())
+  actorId             String
+  actorName           String
+  supplier            Supplier                     @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  allocations         SupplierPaymentAllocation[]
+  reversals           SupplierPaymentReversal[]
+  advanceApplications SupplierAdvanceApplication[]
+  advanceRefunds      SupplierAdvanceRefund[]
+  createdAt           DateTime                     @default(now())
+
+  @@unique([id, supplierId])
+  @@index([supplierId, paidAt, id])
+  @@index([paidAt, id])
+}
+
+model SupplierPaymentAllocation {
+  id                String                              @id @default(cuid())
+  supplierPaymentId String
+  purchaseInvoiceId String
+  supplierId        String
+  allocatedPaisa    BigInt
+  payment           SupplierPayment                     @relation(fields: [supplierPaymentId, supplierId], references: [id, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  purchaseInvoice   PurchaseInvoice                     @relation(fields: [purchaseInvoiceId, supplierId], references: [id, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  supplier          Supplier                            @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  reversals         SupplierPaymentAllocationReversal[]
+  createdAt         DateTime                            @default(now())
+
+  @@unique([id, supplierPaymentId, purchaseInvoiceId, supplierId])
+  @@index([supplierPaymentId])
+  @@index([purchaseInvoiceId])
+  @@index([supplierId])
+}
+
+model SupplierPaymentReversal {
+  id                       String                              @id @default(cuid())
+  reversalNo               String                              @unique
+  clientRequestId          String?                             @unique
+  requestHash              String?
+  originalPaymentId        String
+  supplierId               String
+  reversalAmountPaisa      BigInt
+  unallocatedReversedPaisa BigInt                              @default(0)
+  reason                   String
+  reversedAt               DateTime                            @default(now())
+  actorId                  String
+  actorName                String
+  originalPayment          SupplierPayment                     @relation(fields: [originalPaymentId, supplierId], references: [id, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  supplier                 Supplier                            @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  allocationReversals      SupplierPaymentAllocationReversal[]
+  createdAt                DateTime                            @default(now())
+
+  @@unique([id, originalPaymentId, supplierId])
+  @@index([originalPaymentId])
+  @@index([supplierId, reversedAt, id])
+}
+
+model SupplierPaymentAllocationReversal {
+  id                   String                    @id @default(cuid())
+  paymentReversalId    String
+  originalAllocationId String
+  originalPaymentId    String
+  purchaseInvoiceId    String
+  supplierId           String
+  reversedPaisa        BigInt
+  paymentReversal      SupplierPaymentReversal   @relation(fields: [paymentReversalId, originalPaymentId, supplierId], references: [id, originalPaymentId, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  originalAllocation   SupplierPaymentAllocation @relation(fields: [originalAllocationId, originalPaymentId, purchaseInvoiceId, supplierId], references: [id, supplierPaymentId, purchaseInvoiceId, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  supplier             Supplier                  @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  createdAt            DateTime                  @default(now())
+
+  @@index([paymentReversalId])
+  @@index([originalAllocationId])
+  @@index([purchaseInvoiceId])
+}
+
+model PurchaseReturn {
+  id                        String                           @id @default(cuid())
+  returnNo                  String                           @unique
+  clientRequestId           String?                          @unique
+  requestHash               String?
+  originalPurchaseInvoiceId String
+  supplierId                String
+  status                    String
+  totalReturnValuePaisa     BigInt
+  supplierCreditPaisa       BigInt
+  cashRefundPaisa           BigInt                           @default(0)
+  reason                    String
+  notes                     String?
+  returnedAt                DateTime                         @default(now())
+  actorId                   String
+  actorName                 String
+  originalPurchaseInvoice   PurchaseInvoice                  @relation(fields: [originalPurchaseInvoiceId, supplierId], references: [id, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  supplier                  Supplier                         @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  items                     PurchaseReturnItem[]
+  settlements               PurchaseReturnSettlement[]
+  creditAllocations         SupplierReturnCreditAllocation[]
+  advanceRefunds            SupplierAdvanceRefund[]
+  createdAt                 DateTime                         @default(now())
+
+  @@unique([id, supplierId])
+  @@unique([id, originalPurchaseInvoiceId])
+  @@unique([id, originalPurchaseInvoiceId, supplierId])
+  @@index([originalPurchaseInvoiceId])
+  @@index([supplierId, returnedAt, id])
+  @@index([returnedAt, id])
+}
+
+model PurchaseReturnItem {
+  id                        String                        @id @default(cuid())
+  purchaseReturnId          String
+  originalPurchaseInvoiceId String
+  originalPurchaseItemId    String
+  variantId                 String
+  quantity                  Int
+  unitCostPaisa             BigInt
+  lineReturnValuePaisa      BigInt
+  purchaseReturn            PurchaseReturn                @relation(fields: [purchaseReturnId, originalPurchaseInvoiceId], references: [id, originalPurchaseInvoiceId], onDelete: Restrict, onUpdate: Restrict)
+  originalPurchaseItem      PurchaseInvoiceItem           @relation(fields: [originalPurchaseItemId, originalPurchaseInvoiceId, variantId], references: [id, purchaseInvoiceId, variantId], onDelete: Restrict, onUpdate: Restrict)
+  variant                   ProductVariant                @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  batchMovements            PurchaseReturnBatchMovement[]
+  createdAt                 DateTime                      @default(now())
+
+  @@unique([id, originalPurchaseItemId, variantId])
+  @@index([purchaseReturnId])
+  @@index([originalPurchaseItemId])
+  @@index([variantId])
+}
+
+model PurchaseReturnBatchMovement {
+  id                     String                   @id @default(cuid())
+  purchaseReturnItemId   String
+  originalPurchaseItemId String
+  stockBatchId           String
+  variantId              String
+  stockMovementId        String                   @unique
+  quantity               Int
+  unitCostPaisa          BigInt
+  totalCostPaisa         BigInt
+  purchaseReturnItem     PurchaseReturnItem       @relation(fields: [purchaseReturnItemId, originalPurchaseItemId, variantId], references: [id, originalPurchaseItemId, variantId], onDelete: Restrict, onUpdate: Restrict)
+  purchaseItemBatch      PurchaseInvoiceItemBatch @relation(fields: [originalPurchaseItemId, stockBatchId], references: [purchaseInvoiceItemId, stockBatchId], onDelete: Restrict, onUpdate: Restrict)
+  stockBatch             StockBatch               @relation(fields: [stockBatchId, variantId], references: [id, variantId], onDelete: Restrict, onUpdate: Restrict)
+  stockMovement          StockMovement            @relation(fields: [stockMovementId, stockBatchId, variantId], references: [id, batchId, variantId], onDelete: Restrict, onUpdate: Restrict)
+  variant                ProductVariant           @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  createdAt              DateTime                 @default(now())
+
+  @@unique([stockMovementId, stockBatchId, variantId])
+  @@index([purchaseReturnItemId])
+  @@index([stockBatchId])
+  @@index([variantId])
+}
+
+model PurchaseReturnSettlement {
+  id               String         @id @default(cuid())
+  purchaseReturnId String
+  direction        String
+  method           String
+  amountPaisa      BigInt
+  referenceNo      String?
+  settledAt        DateTime       @default(now())
+  actorId          String
+  actorName        String
+  purchaseReturn   PurchaseReturn @relation(fields: [purchaseReturnId], references: [id], onDelete: Restrict)
+  createdAt        DateTime       @default(now())
+
+  @@unique([purchaseReturnId, direction, method])
+  @@index([purchaseReturnId])
+  @@index([settledAt, id])
+}
+
+model SupplierReturnCreditAllocation {
+  id                      String                                   @id @default(cuid())
+  clientRequestId         String?                                  @unique
+  requestHash             String?
+  purchaseReturnId        String
+  sourcePurchaseInvoiceId String
+  targetPurchaseInvoiceId String
+  supplierId              String
+  allocatedPaisa          BigInt
+  allocatedAt             DateTime                                 @default(now())
+  actorId                 String
+  actorName               String
+  purchaseReturn          PurchaseReturn                           @relation(fields: [purchaseReturnId, sourcePurchaseInvoiceId, supplierId], references: [id, originalPurchaseInvoiceId, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  targetPurchaseInvoice   PurchaseInvoice                          @relation(fields: [targetPurchaseInvoiceId, supplierId], references: [id, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  supplier                Supplier                                 @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  reversals               SupplierReturnCreditAllocationReversal[]
+  createdAt               DateTime                                 @default(now())
+
+  @@unique([id, purchaseReturnId, targetPurchaseInvoiceId, supplierId])
+  @@index([purchaseReturnId])
+  @@index([targetPurchaseInvoiceId])
+  @@index([supplierId, allocatedAt, id])
+}
+
+model SupplierReturnCreditAllocationReversal {
+  id                      String                         @id @default(cuid())
+  clientRequestId         String?                        @unique
+  requestHash             String?
+  originalAllocationId    String
+  purchaseReturnId        String
+  targetPurchaseInvoiceId String
+  supplierId              String
+  reversedPaisa           BigInt
+  reason                  String
+  reversedAt              DateTime                       @default(now())
+  actorId                 String
+  actorName               String
+  originalAllocation      SupplierReturnCreditAllocation @relation(fields: [originalAllocationId, purchaseReturnId, targetPurchaseInvoiceId, supplierId], references: [id, purchaseReturnId, targetPurchaseInvoiceId, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  supplier                Supplier                       @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  createdAt               DateTime                       @default(now())
+
+  @@index([originalAllocationId])
+  @@index([purchaseReturnId])
+  @@index([supplierId, reversedAt, id])
+}
+
+model SupplierAdvanceApplication {
+  id                      String                               @id @default(cuid())
+  clientRequestId         String?                              @unique
+  requestHash             String?
+  supplierId              String
+  sourcePaymentId         String
+  targetPurchaseInvoiceId String
+  appliedPaisa            BigInt
+  appliedAt               DateTime                             @default(now())
+  actorId                 String
+  actorName               String
+  sourcePayment           SupplierPayment                      @relation(fields: [sourcePaymentId, supplierId], references: [id, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  targetPurchaseInvoice   PurchaseInvoice                      @relation(fields: [targetPurchaseInvoiceId, supplierId], references: [id, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  supplier                Supplier                             @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  reversals               SupplierAdvanceApplicationReversal[]
+  createdAt               DateTime                             @default(now())
+
+  @@unique([id, sourcePaymentId, targetPurchaseInvoiceId, supplierId])
+  @@index([sourcePaymentId])
+  @@index([targetPurchaseInvoiceId])
+  @@index([supplierId, appliedAt, id])
+}
+
+model SupplierAdvanceApplicationReversal {
+  id                      String                     @id @default(cuid())
+  clientRequestId         String?                    @unique
+  requestHash             String?
+  originalApplicationId   String
+  sourcePaymentId         String
+  targetPurchaseInvoiceId String
+  supplierId              String
+  reversedPaisa           BigInt
+  reason                  String
+  reversedAt              DateTime                   @default(now())
+  actorId                 String
+  actorName               String
+  originalApplication     SupplierAdvanceApplication @relation(fields: [originalApplicationId, sourcePaymentId, targetPurchaseInvoiceId, supplierId], references: [id, sourcePaymentId, targetPurchaseInvoiceId, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  supplier                Supplier                   @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  createdAt               DateTime                   @default(now())
+
+  @@index([originalApplicationId])
+  @@index([supplierId, reversedAt, id])
+}
+
+model SupplierAdvanceRefund {
+  id              String           @id @default(cuid())
+  refundNo        String           @unique
+  clientRequestId String?          @unique
+  requestHash     String?
+  supplierId      String
+  sourceType      String
+  sourcePaymentId String?
+  sourceReturnId  String?
+  amountPaisa     BigInt
+  method          String
+  referenceNo     String?
+  reason          String
+  refundedAt      DateTime         @default(now())
+  actorId         String
+  actorName       String
+  supplier        Supplier         @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  sourcePayment   SupplierPayment? @relation(fields: [sourcePaymentId, supplierId], references: [id, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  sourceReturn    PurchaseReturn?  @relation(fields: [sourceReturnId, supplierId], references: [id, supplierId], onDelete: Restrict, onUpdate: Restrict)
+  createdAt       DateTime         @default(now())
+
+  @@index([supplierId, refundedAt, id])
+  @@index([sourcePaymentId])
+  @@index([sourceReturnId])
+}
+
+model SupplierLedgerEntry {
+  id                  String   @id @default(cuid())
+  supplierId          String
+  entryType           String
+  referenceType       String
+  referenceId         String
+  debitPaisa          BigInt   @default(0)
+  creditPaisa         BigInt   @default(0)
+  runningPayablePaisa BigInt
+  description         String
+  occurredAt          DateTime @default(now())
+  actorId             String
+  actorName           String
+  supplier            Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  createdAt           DateTime @default(now())
+
+  @@index([supplierId, occurredAt, id])
+  @@index([referenceType, referenceId])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5: Cash Management & Daily Cash Drawer
+// ---------------------------------------------------------------------------
+
+model CashSession {
+  id                   String         @id @default(cuid())
+  sessionNo            String         @unique
+  businessDate         String
+  status               String
+  openingFloatPaisa    BigInt
+  expectedClosingPaisa BigInt?
+  actualCountedPaisa   BigInt?
+  variancePaisa        BigInt?
+  openingNotes         String?
+  closingNotes         String?
+  openedAt             DateTime       @default(now())
+  closedAt             DateTime?
+  openedByActorId      String
+  openedByActorName    String
+  closedByActorId      String?
+  closedByActorName    String?
+  movements            CashMovement[]
+  createdAt            DateTime       @default(now())
+
+  @@index([status, openedAt, id])
+  @@index([businessDate, openedAt, id])
+}
+
+model CashMovement {
+  id              String      @id @default(cuid())
+  cashSessionId   String
+  clientRequestId String?     @unique
+  requestHash     String?
+  direction       String
+  category        String
+  amountPaisa     BigInt
+  reason          String
+  referenceType   String?
+  referenceId     String?
+  occurredAt      DateTime    @default(now())
+  actorId         String
+  actorName       String
+  cashSession     CashSession @relation(fields: [cashSessionId], references: [id], onDelete: Restrict)
+  createdAt       DateTime    @default(now())
+
+  @@index([cashSessionId, occurredAt, id])
+  @@index([category, occurredAt, id])
+  @@index([referenceType, referenceId])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6: Shop Expenses
+// ---------------------------------------------------------------------------
+
+model ExpenseCategory {
+  id        String    @id @default(cuid())
+  name      String
+  isActive  Boolean   @default(true)
+  expenses  Expense[]
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([isActive, name, id])
+}
+
+model Expense {
+  id                String          @id @default(cuid())
+  expenseNo         String          @unique
+  clientRequestId   String?         @unique
+  requestHash       String?
+  categoryId        String
+  amountPaisa       BigInt
+  paymentMethod     String
+  status            String          @default("ACTIVE")
+  expenseDate       DateTime        @default(now())
+  paidTo            String?
+  referenceNo       String?
+  description       String
+  voidReason        String?
+  voidedAt          DateTime?
+  voidedByActorId   String?
+  voidedByActorName String?
+  actorId           String
+  actorName         String
+  category          ExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  createdAt         DateTime        @default(now())
+
+  @@index([expenseDate, id])
+  @@index([categoryId, expenseDate, id])
+  @@index([status, expenseDate, id])
 }

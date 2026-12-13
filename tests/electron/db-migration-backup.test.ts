@@ -175,6 +175,9 @@ describe('electron/db (initialization, migrations, triggers & backup)', () => {
       '20261208185800_add_purchases_and_pos_sales',
       '20261209151000_add_sales_returns_and_exchanges',
       '20261209163000_add_customer_accounts_and_udhaar',
+      '20261209235500_add_supplier_accounts_and_payables',
+      '20261210004000_add_cash_management',
+      '20261210010000_add_shop_expenses',
       '20261207010000_add_temp_note',
     ]);
     expect(rows.every((r) => r.finished_at !== null)).toBe(true);

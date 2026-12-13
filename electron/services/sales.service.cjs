@@ -3,6 +3,7 @@ const { z } = require('zod');
 const { AppError } = require('../utils/errors.cjs');
 const { parsePkrToPaisa, formatPaisaToPkr } = require('../utils/currency.cjs');
 const { recordAudit } = require('./audit.service.cjs');
+const { recordAutoCashMovementIfOpenInTx } = require('./cash.service.cjs');
 const { lookupBarcode } = require('./barcodes.service.cjs');
 const {
   requireActor,
@@ -10,6 +11,12 @@ const {
   consumeStockFifo,
 } = require('./inventory.service.cjs');
 const { allocateInvoiceDiscountDeterministically } = require('./purchases.service.cjs');
+const {
+  computeCustomerSnapshotInTx,
+  assertCustomerReconciliationInTx,
+  appendCustomerLedgerEntryInTx,
+  applyPaymentAdvanceToSaleInTx,
+} = require('./customers.service.cjs');
 
 function isIdempotencyUniqueError(err) {
   if (!err || typeof err !== 'object' || err.code !== 'P2002') {
@@ -52,8 +59,26 @@ function consolidateCartItems(rawItems) {
         ? parsePkrToPaisa(raw.discountPkr, { allowNegative: false })
         : 0n;
 
+    const unitPriceOverridePaisa =
+      raw.unitPriceOverridePkr !== undefined && raw.unitPriceOverridePkr.trim() !== ''
+        ? parsePkrToPaisa(raw.unitPriceOverridePkr, { allowNegative: false })
+        : null;
+
+    if (unitPriceOverridePaisa !== null && unitPriceOverridePaisa <= 0n) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        'Override selling price must be greater than Rs. 0.',
+      );
+    }
+
     const existing = byVariant.get(raw.variantId);
     if (existing) {
+      if (existing.unitPriceOverridePaisa !== unitPriceOverridePaisa) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          'Duplicate cart entries for the same variant cannot have conflicting price overrides.',
+        );
+      }
       existing.quantity += raw.quantity;
       existing.discountPaisa += discountPaisa;
     } else {
@@ -62,6 +87,7 @@ function consolidateCartItems(rawItems) {
         sortOrder: order,
         quantity: raw.quantity,
         discountPaisa,
+        unitPriceOverridePaisa,
       });
       order += 1;
     }
@@ -70,7 +96,13 @@ function consolidateCartItems(rawItems) {
   return Array.from(byVariant.values());
 }
 
-function computeCheckoutRequestHash(consolidatedItems, invoiceDiscountPaisa, amountReceivedPaisa, notes) {
+function computeCheckoutRequestHash(
+  consolidatedItems,
+  invoiceDiscountPaisa,
+  amountReceivedPaisa,
+  notes,
+  creditOpts = null,
+) {
   const canonical = {
     items: [...consolidatedItems]
       .sort((a, b) => (a.variantId < b.variantId ? -1 : a.variantId > b.variantId ? 1 : 0))
@@ -78,19 +110,40 @@ function computeCheckoutRequestHash(consolidatedItems, invoiceDiscountPaisa, amo
         variantId: i.variantId,
         quantity: i.quantity,
         discountPaisa: i.discountPaisa.toString(),
+        ...(i.unitPriceOverridePaisa !== null && i.unitPriceOverridePaisa !== undefined
+          ? { unitPriceOverridePaisa: i.unitPriceOverridePaisa.toString() }
+          : {}),
       })),
     invoiceDiscountPaisa: invoiceDiscountPaisa.toString(),
     amountReceivedPaisa: amountReceivedPaisa.toString(),
     notes: notes ?? null,
+    ...(creditOpts
+      ? {
+          customerId: creditOpts.customerId ?? null,
+          isCreditSale: Boolean(creditOpts.isCreditSale),
+          advanceAppliedPaisa: creditOpts.advanceAppliedPaisa.toString(),
+          overrideCreditLimit: Boolean(creditOpts.overrideCreditLimit),
+        }
+      : {}),
   };
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
 function serializeSale(sale) {
+  const creditPaisa = sale.creditAmountPaisa ?? 0n;
+  const advAppliedPaisa = (sale.advanceApplications ?? []).reduce(
+    (acc, a) => acc + a.appliedPaisa,
+    0n,
+  );
+  const initialRemainingDue = creditPaisa > advAppliedPaisa ? creditPaisa - advAppliedPaisa : 0n;
+
   return {
     id: sale.id,
     invoiceNo: sale.invoiceNo,
     clientRequestId: sale.clientRequestId ?? null,
+    customerId: sale.customerId ?? null,
+    customerCode: sale.customer?.customerCode ?? null,
+    customerName: sale.customer?.name ?? null,
     status: sale.status,
     subtotalPaisa: sale.subtotalPaisa.toString(),
     subtotalDisplay: formatPaisaToPkr(sale.subtotalPaisa),
@@ -100,6 +153,12 @@ function serializeSale(sale) {
     invoiceDiscountDisplay: formatPaisaToPkr(sale.invoiceDiscountPaisa),
     grandTotalPaisa: sale.grandTotalPaisa.toString(),
     grandTotalDisplay: formatPaisaToPkr(sale.grandTotalPaisa),
+    creditAmountPaisa: creditPaisa.toString(),
+    creditAmountDisplay: formatPaisaToPkr(creditPaisa),
+    advanceAppliedPaisa: advAppliedPaisa.toString(),
+    advanceAppliedDisplay: formatPaisaToPkr(advAppliedPaisa),
+    initialRemainingDuePaisa: initialRemainingDue.toString(),
+    initialRemainingDueDisplay: formatPaisaToPkr(initialRemainingDue),
     knownCogsPaisa: sale.knownCogsPaisa.toString(),
     knownCogsDisplay: formatPaisaToPkr(sale.knownCogsPaisa),
     unknownCostUnits: sale.unknownCostUnits,
@@ -153,6 +212,9 @@ function serializeSale(sale) {
 }
 
 const INCLUDE_FULL_SALE = {
+  customer: {
+    select: { id: true, customerCode: true, name: true, phone: true },
+  },
   items: {
     orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
     include: {
@@ -160,16 +222,23 @@ const INCLUDE_FULL_SALE = {
     },
   },
   payments: true,
+  advanceApplications: true,
 };
 
 const saleItemInputSchema = z.object({
   variantId: z.string().trim().min(1, 'Variant is required'),
   quantity: z.number().int().positive('Quantity must be positive').max(100000),
   discountPkr: z.string().trim().max(40).optional(),
+  unitPriceOverridePkr: z.string().trim().max(40).optional(),
 });
 
 const createSaleSchema = z.object({
   clientRequestId: z.string().trim().min(1).max(120).optional(),
+  customerId: z.string().trim().min(1).nullable().optional(),
+  isCreditSale: z.boolean().optional().default(false),
+  advanceAppliedPkr: z.string().trim().max(40).optional(),
+  overrideCreditLimit: z.boolean().optional().default(false),
+  creditLimitOverrideReason: z.string().trim().max(300).optional(),
   invoiceDiscountPkr: z.string().trim().max(40).optional(),
   amountReceivedPkr: z.string().trim().min(1, 'Cash received amount is required').max(40),
   notes: z.string().trim().max(300).nullable().optional(),
@@ -194,10 +263,28 @@ async function createSale(prisma, input, actor) {
       ? parsePkrToPaisa(parsed.invoiceDiscountPkr, { allowNegative: false })
       : 0n;
   const amountReceivedPaisa = parsePkrToPaisa(parsed.amountReceivedPkr, { allowNegative: false });
+  const advanceAppliedPaisa =
+    parsed.advanceAppliedPkr && parsed.advanceAppliedPkr.trim() !== ''
+      ? parsePkrToPaisa(parsed.advanceAppliedPkr, { allowNegative: false })
+      : 0n;
+  const customerId = parsed.customerId?.trim() || null;
+  const isCreditSale = Boolean(parsed.isCreditSale);
+  const overrideCreditLimit = Boolean(parsed.overrideCreditLimit);
+  const creditLimitOverrideReason = parsed.creditLimitOverrideReason?.trim() || '';
   const notes = parsed.notes?.trim() || null;
   const clientRequestId = parsed.clientRequestId?.trim() || null;
+  const creditHashOpts =
+    customerId || isCreditSale || advanceAppliedPaisa > 0n || overrideCreditLimit
+      ? { customerId, isCreditSale, advanceAppliedPaisa, overrideCreditLimit }
+      : null;
   const requestHash = clientRequestId
-    ? computeCheckoutRequestHash(consolidated, invoiceDiscountPaisa, amountReceivedPaisa, notes)
+    ? computeCheckoutRequestHash(
+        consolidated,
+        invoiceDiscountPaisa,
+        amountReceivedPaisa,
+        notes,
+        creditHashOpts,
+      )
     : null;
 
   try {
@@ -230,9 +317,23 @@ async function createSale(prisma, input, actor) {
         });
         const variantMap = new Map(variants.map((v) => [v.id, v]));
 
+        const hasAnyPriceOverride = consolidated.some((l) => l.unitPriceOverridePaisa !== null);
+        if (hasAnyPriceOverride) {
+          const overrideSetting = await tx.appSetting.findUnique({
+            where: { key: 'pos.allowPriceOverride' },
+          });
+          if (overrideSetting && overrideSetting.value === 'false') {
+            throw new AppError(
+              'PRICE_OVERRIDE_DISABLED',
+              'POS selling price override is disabled in Settings.',
+            );
+          }
+        }
+
         let subtotalPaisa = 0n;
         let itemDiscountTotalPaisa = 0n;
         const preparedLines = [];
+        const priceOverrides = [];
 
         for (const line of consolidated) {
           const variant = variantMap.get(line.variantId);
@@ -246,7 +347,20 @@ async function createSale(prisma, input, actor) {
             );
           }
 
-          const unitPricePaisa = variant.sellingPricePaisa;
+          const unitPricePaisa =
+            line.unitPriceOverridePaisa !== null
+              ? line.unitPriceOverridePaisa
+              : variant.sellingPricePaisa;
+
+          if (unitPricePaisa !== variant.sellingPricePaisa) {
+            priceOverrides.push({
+              variantId: variant.id,
+              sku: variant.sku,
+              catalogPricePaisa: variant.sellingPricePaisa.toString(),
+              soldPricePaisa: unitPricePaisa.toString(),
+            });
+          }
+
           const lineGross = BigInt(line.quantity) * unitPricePaisa;
           if (line.discountPaisa < 0n || line.discountPaisa > lineGross) {
             throw new AppError(
@@ -279,13 +393,86 @@ async function createSale(prisma, input, actor) {
         }
 
         const grandTotalPaisa = subtotalPaisa - invoiceDiscountPaisa;
-        if (amountReceivedPaisa < grandTotalPaisa) {
-          throw new AppError(
-            'INSUFFICIENT_PAYMENT',
-            `Cash received (${formatPaisaToPkr(amountReceivedPaisa)}) is less than payable total (${formatPaisaToPkr(grandTotalPaisa)}).`,
-          );
+        let customer = null;
+        let customerSnap = null;
+        let posPaidDuePaisa = grandTotalPaisa;
+        let creditAmountPaisa = 0n;
+        let changeReturnedPaisa = 0n;
+        let creditLimitOverridden = false;
+
+        if (!customerId) {
+          if (isCreditSale || advanceAppliedPaisa > 0n) {
+            throw new AppError(
+              'VALIDATION_ERROR',
+              'A registered customer is required for credit sales or advance applications.',
+            );
+          }
+          if (amountReceivedPaisa < grandTotalPaisa) {
+            throw new AppError(
+              'INSUFFICIENT_PAYMENT',
+              `Cash received (${formatPaisaToPkr(amountReceivedPaisa)}) is less than payable total (${formatPaisaToPkr(grandTotalPaisa)}).`,
+            );
+          }
+          posPaidDuePaisa = grandTotalPaisa;
+          creditAmountPaisa = 0n;
+          changeReturnedPaisa = amountReceivedPaisa - grandTotalPaisa;
+        } else {
+          customer = await tx.customer.findUnique({ where: { id: customerId } });
+          if (!customer) {
+            throw new AppError('NOT_FOUND', 'Selected customer was not found.');
+          }
+          if (!customer.isActive) {
+            throw new AppError(
+              'CUSTOMER_INACTIVE',
+              `Customer "${customer.name}" is archived and cannot be selected for new sales.`,
+            );
+          }
+          customerSnap = await computeCustomerSnapshotInTx(tx, customer.id);
+
+          if (advanceAppliedPaisa > grandTotalPaisa) {
+            throw new AppError(
+              'VALIDATION_ERROR',
+              'Advance applied cannot exceed sale grand total.',
+            );
+          }
+          if (advanceAppliedPaisa > customerSnap.totalPaymentAdvancePaisa) {
+            throw new AppError(
+              'INSUFFICIENT_ADVANCE',
+              `Advance applied (${formatPaisaToPkr(advanceAppliedPaisa)}) exceeds customer available payment advance (${formatPaisaToPkr(customerSnap.totalPaymentAdvancePaisa)}).`,
+            );
+          }
+
+          const maxCashNeededPaisa = grandTotalPaisa - advanceAppliedPaisa;
+          if (!isCreditSale && amountReceivedPaisa < maxCashNeededPaisa) {
+            throw new AppError(
+              'INSUFFICIENT_PAYMENT',
+              `Cash received (${formatPaisaToPkr(amountReceivedPaisa)}) is less than remaining payable total (${formatPaisaToPkr(maxCashNeededPaisa)}).`,
+            );
+          }
+
+          posPaidDuePaisa =
+            amountReceivedPaisa >= maxCashNeededPaisa ? maxCashNeededPaisa : amountReceivedPaisa;
+          changeReturnedPaisa = amountReceivedPaisa - posPaidDuePaisa;
+          creditAmountPaisa = grandTotalPaisa - posPaidDuePaisa;
+
+          const newInvoiceExposurePaisa = creditAmountPaisa - advanceAppliedPaisa;
+          const projectedInvoiceExposurePaisa =
+            customerSnap.totalInvoiceDuePaisa + newInvoiceExposurePaisa;
+
+          if (
+            newInvoiceExposurePaisa > 0n &&
+            customer.creditLimitPaisa !== null &&
+            projectedInvoiceExposurePaisa > customer.creditLimitPaisa
+          ) {
+            if (!overrideCreditLimit || !creditLimitOverrideReason) {
+              throw new AppError(
+                'CREDIT_LIMIT_EXCEEDED',
+                `Sale exceeds credit limit (${formatPaisaToPkr(customer.creditLimitPaisa)}): projected invoice due would be ${formatPaisaToPkr(projectedInvoiceExposurePaisa)}.`,
+              );
+            }
+            creditLimitOverridden = true;
+          }
         }
-        const changeReturnedPaisa = amountReceivedPaisa - grandTotalPaisa;
 
         const discountAllocMap = allocateInvoiceDiscountDeterministically(
           preparedLines,
@@ -338,11 +525,13 @@ async function createSale(prisma, input, actor) {
             invoiceNo,
             clientRequestId,
             requestHash,
+            customerId,
             status: 'COMPLETED',
             subtotalPaisa,
             itemDiscountTotalPaisa,
             invoiceDiscountPaisa,
             grandTotalPaisa,
+            creditAmountPaisa,
             knownCogsPaisa: saleKnownCogsPaisa,
             unknownCostUnits: saleUnknownCostUnits,
             notes,
@@ -387,18 +576,83 @@ async function createSale(prisma, input, actor) {
           }
         }
 
-        await tx.salePayment.create({
-          data: {
-            saleId,
-            method: 'CASH',
-            status: 'PAID',
-            amountDuePaisa: grandTotalPaisa,
-            amountReceivedPaisa,
-            changeReturnedPaisa,
-            actorId: validActor.actorId,
-            actorName: validActor.actorName,
-          },
-        });
+        if (!customerId || posPaidDuePaisa > 0n) {
+          await tx.salePayment.create({
+            data: {
+              saleId,
+              method: 'CASH',
+              status: 'PAID',
+              amountDuePaisa: posPaidDuePaisa,
+              amountReceivedPaisa,
+              changeReturnedPaisa,
+              actorId: validActor.actorId,
+              actorName: validActor.actorName,
+            },
+          });
+        }
+
+        if (posPaidDuePaisa > 0n) {
+          await recordAutoCashMovementIfOpenInTx(tx, {
+            direction: 'IN',
+            category: 'POS_SALE_CASH',
+            amountPaisa: posPaidDuePaisa,
+            reason: `POS cash sale ${invoiceNo}`,
+            referenceType: 'Sale',
+            referenceId: saleId,
+            actor: validActor,
+          });
+        }
+
+        if (customerId) {
+          if (grandTotalPaisa > 0n) {
+            await appendCustomerLedgerEntryInTx(tx, {
+              customerId,
+              entryType: 'CREDIT_SALE',
+              referenceType: 'SALE',
+              referenceId: saleId,
+              debitPaisa: grandTotalPaisa,
+              description: `POS Sale ${invoiceNo}`,
+              actor: validActor,
+            });
+          }
+          if (posPaidDuePaisa > 0n) {
+            await appendCustomerLedgerEntryInTx(tx, {
+              customerId,
+              entryType: 'POS_PAYMENT',
+              referenceType: 'SALE',
+              referenceId: saleId,
+              creditPaisa: posPaidDuePaisa,
+              description: `POS cash paid on ${invoiceNo}`,
+              actor: validActor,
+            });
+          }
+          if (advanceAppliedPaisa > 0n) {
+            await applyPaymentAdvanceToSaleInTx(tx, {
+              customerId,
+              targetSaleId: saleId,
+              amountPaisa: advanceAppliedPaisa,
+              actor: validActor,
+            });
+          }
+          if (creditLimitOverridden) {
+            await recordAudit(tx, {
+              actorId: validActor.actorId,
+              actorName: validActor.actorName,
+              action: 'CREDIT_LIMIT_OVERRIDE',
+              entityType: 'Customer',
+              entityId: customerId,
+              after: {
+                saleId,
+                invoiceNo,
+                creditLimitPaisa: customer.creditLimitPaisa.toString(),
+                creditAmountPaisa: creditAmountPaisa.toString(),
+                advanceAppliedPaisa: advanceAppliedPaisa.toString(),
+                reason: creditLimitOverrideReason,
+              },
+            });
+          }
+          await assertCustomerReconciliationInTx(tx, customerId);
+        }
 
         await recordAudit(tx, {
           actorId: validActor.actorId,
@@ -408,12 +662,16 @@ async function createSale(prisma, input, actor) {
           entityId: saleId,
           after: {
             invoiceNo,
+            customerId,
             grandTotalPaisa: grandTotalPaisa.toString(),
+            creditAmountPaisa: creditAmountPaisa.toString(),
+            advanceAppliedPaisa: advanceAppliedPaisa.toString(),
             amountReceivedPaisa: amountReceivedPaisa.toString(),
             changeReturnedPaisa: changeReturnedPaisa.toString(),
             knownCogsPaisa: saleKnownCogsPaisa.toString(),
             unknownCostUnits: saleUnknownCostUnits,
             itemCount: itemsWithSlices.length,
+            ...(priceOverrides.length > 0 ? { priceOverrides } : {}),
           },
         });
 
