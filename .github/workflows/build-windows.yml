@@ -31,7 +31,7 @@ jobs:
         run: npm run lint
 
       - name: Build Windows NSIS installer (.exe)
-        run: npm run dist:win
+        run: npm run dist:win -- --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
 
