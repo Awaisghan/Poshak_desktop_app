@@ -64,8 +64,13 @@
       "electron/**/*",
       "build/icon.png",
       "package.json",
-      "node_modules/.prisma/**/*",
-      "node_modules/@prisma/**/*"
+      {
+        "from": "node_modules/.prisma",
+        "to": "node_modules/.prisma",
+        "filter": [
+          "**/*"
+        ]
+      }
     ],
     "asarUnpack": [
       "node_modules/better-sqlite3/**/*",
