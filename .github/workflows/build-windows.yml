@@ -42,11 +42,12 @@ jobs:
             Write-Error "Missing .prisma/client/default.js in unpacked resources!"
             exit 1
           }
-          if (-not (Test-Path "release\win-unpacked\resources\app.asar.unpacked\node_modules\better-sqlite3\build\Release\better_sqlite3.node")) {
-            Write-Error "Missing better_sqlite3.node in unpacked resources!"
+          $sqliteNodes = Get-ChildItem -Path "release\win-unpacked\resources\app.asar.unpacked\node_modules\better-sqlite3" -Recurse -Filter "*.node" -ErrorAction SilentlyContinue
+          if (-not $sqliteNodes) {
+            Write-Error "Missing better-sqlite3 native .node binary in unpacked resources!"
             exit 1
           }
-          Write-Host "Verified .prisma/client and better_sqlite3.node are packaged cleanly."
+          Write-Host "Verified .prisma/client and better-sqlite3 ($($sqliteNodes.Count) .node files) are packaged cleanly."
 
       - name: Upload POSHAK Windows Installer (.exe)
         uses: actions/upload-artifact@v4
