@@ -35,6 +35,19 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
 
+      - name: Verify Prisma client and native SQLite unpacked cleanly
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "release\win-unpacked\resources\app.asar.unpacked\node_modules\.prisma\client\default.js")) {
+            Write-Error "Missing .prisma/client/default.js in unpacked resources!"
+            exit 1
+          }
+          if (-not (Test-Path "release\win-unpacked\resources\app.asar.unpacked\node_modules\better-sqlite3\build\Release\better_sqlite3.node")) {
+            Write-Error "Missing better_sqlite3.node in unpacked resources!"
+            exit 1
+          }
+          Write-Host "Verified .prisma/client and better_sqlite3.node are packaged cleanly."
+
       - name: Upload POSHAK Windows Installer (.exe)
         uses: actions/upload-artifact@v4
         with:

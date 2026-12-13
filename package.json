@@ -63,7 +63,9 @@
       "dist/**/*",
       "electron/**/*",
       "build/icon.png",
-      "package.json"
+      "package.json",
+      "node_modules/.prisma/**/*",
+      "node_modules/@prisma/**/*"
     ],
     "asarUnpack": [
       "node_modules/better-sqlite3/**/*",
