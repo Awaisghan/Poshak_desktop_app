@@ -275,6 +275,14 @@ export function LoginView({ onSuccess }: LoginViewProps) {
               <span>100% Local Offline Database · Encrypted Session</span>
             </div>
           </div>
+
+          <div className="login-dev-footer">
+            <div>
+              <span className="dev-white">Developed by </span>
+              <span className="dev-red">Awais Ghani</span>
+            </div>
+            <div className="login-dev-url">www.codxpy.com</div>
+          </div>
         </div>
       </div>
     </div>

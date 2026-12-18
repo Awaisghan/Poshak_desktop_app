@@ -337,6 +337,10 @@ function buildReceiptHtml({ sale, settings, paperWidthMm, isReprint }) {
     ${socialHtml ? `<div class="social-block">${socialHtml}</div>` : ''}
   </div>
   <div class="double-line"></div>
+  <div class="center" style="font-size:${paperWidthMm === 58 ? '6.6pt' : '7.2pt'};margin-top:1mm;line-height:1.3;">
+    <div>POS Developed by</div>
+    <div style="font-weight:700;">www.codxpy.com</div>
+  </div>
 </body>
 </html>`;
 }

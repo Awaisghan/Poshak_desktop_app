@@ -144,6 +144,55 @@ body,
   padding: 14px 10px;
 }
 
+.sidebar-dev-footer {
+  padding: 10px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(5, 16, 38, 0.34);
+  text-align: center;
+  line-height: 1.35;
+}
+
+.sidebar-dev-credit {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.dev-white {
+  color: #ffffff;
+}
+
+.dev-red {
+  color: #f87171;
+  font-weight: 700;
+}
+
+.sidebar-dev-url {
+  font-size: 11px;
+  font-weight: 600;
+  color: #ffffff;
+  letter-spacing: 0.03em;
+  margin-top: 1px;
+}
+
+.login-dev-footer {
+  margin-top: 14px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(10, 43, 99, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 6px 18px rgba(10, 43, 99, 0.28);
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.login-dev-url {
+  font-size: 11px;
+  color: #ffffff;
+  letter-spacing: 0.03em;
+}
+
 .nav-group {
   margin-bottom: 16px;
 }

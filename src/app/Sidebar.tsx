@@ -67,6 +67,14 @@ export function Sidebar({ activeModule, onSelect }: SidebarProps) {
           </div>
         ))}
       </nav>
+
+      <div className="sidebar-dev-footer">
+        <div className="sidebar-dev-credit">
+          <span className="dev-white">Developed by </span>
+          <span className="dev-red">Awais Ghani</span>
+        </div>
+        <div className="sidebar-dev-url">www.codxpy.com</div>
+      </div>
     </aside>
   );
 }
